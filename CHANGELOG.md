@@ -3,6 +3,13 @@
 Todas as mudanças relevantes deste projeto ficam registradas aqui, no formato de release notes.
 As versões seguem o [Semantic Versioning](https://semver.org/lang/pt-BR/): MAJOR.MINOR.PATCH.
 
+## [0.2.1] - 2026-12-08
+
+### Melhorias
+- Quando o YouTube bloqueia temporariamente, o script espera e tenta de novo sozinho (30 s, 60 s e 120 s). Se o bloqueio continuar, ele para o lote, lista os vídeos que ficaram para depois e explica como continuar. Antes, ele seguia pedindo e todos os vídeos seguintes falhavam.
+- Em listas com mais de 5 vídeos, há uma pausa curta (de 1 a 2 s) entre um vídeo e o seguinte, para diminuir o risco de bloqueio.
+- Quando algo falha de um jeito inesperado ao ler o YouTube, o resumo final mostra o comando para atualizar as bibliotecas, sem precisar abrir o README.
+
 ## [0.2.0] - 2026-12-08
 
 ### Novidades
