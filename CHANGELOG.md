@@ -3,6 +3,14 @@
 Todas as mudanças relevantes deste projeto ficam registradas aqui, no formato de release notes.
 As versões seguem o [Semantic Versioning](https://semver.org/lang/pt-BR/): MAJOR.MINOR.PATCH.
 
+## [0.2.0] - 2026-12-08
+
+### Novidades
+- Novo formato **Markdown** (`.md`), pensado para colar numa IA ou guardar no Obsidian/Notion. No topo ficam as propriedades do vídeo (título, canal, link, data de publicação, duração, fonte e idioma). No corpo, cada parágrafo começa com a marcação de tempo clicável, que abre o vídeo exatamente naquele ponto.
+- O `.txt` agora começa com o contexto do vídeo (título, link, duração, fonte da transcrição...) e traz o texto em **parágrafos** com a marcação de tempo, em vez de uma linha por trecho da legenda.
+- Pergunta de formato com 4 opções: txt, srt, md ou todos. Apertar Enter sem digitar nada escolhe o md.
+- Nomes de arquivo mais limpos: sem hashtags nem emojis, e com no máximo cerca de 80 letras. O título completo fica dentro do arquivo.
+
 ## [0.1.0] - 2026-12-08
 
 ### Novidades

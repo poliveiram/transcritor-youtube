@@ -3,7 +3,8 @@ Extrai a transcrição de vídeos do YouTube a partir dos links, rodando no seu 
 
 Como funciona:
   1. Você passa um ou mais links (vídeos ou playlists), ou um arquivo .txt com um link por linha.
-  2. O script pergunta uma vez só o formato do resultado: [1] txt  [2] srt  [3] txt + srt.
+  2. O script pergunta uma vez só o formato do resultado: [1] txt  [2] srt  [3] md  [4] todos (Enter = md).
+     O txt e o md trazem um cabeçalho com o contexto do vídeo e o texto em parágrafos com a marcação de tempo.
   3. Ele consulta qual legenda cada vídeo tem e mostra um resumo: feita pelo canal ou automática do YouTube.
        Preferência: feita pelo canal no idioma pedido > automática no idioma pedido > legenda no idioma original.
   4. Se houver legenda, ele pergunta: usar a legenda do YouTube, transcrever com o Whisper ou escolher vídeo a vídeo.
@@ -26,16 +27,26 @@ import re
 import sys
 import tempfile
 import time
+import unicodedata
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 
 # Opções que aparecem na pergunta, e os formatos que cada uma gera.
+# Enter sem digitar nada = md (o formato que serve tanto para IA quanto para estudo).
 OPCOES = {
     "1": ["txt"],
     "2": ["srt"],
-    "3": ["txt", "srt"],
+    "3": ["md"],
+    "4": ["txt", "srt", "md"],
+    "": ["md"],
 }
-DESCRICAO_OPCOES = {"1": "txt", "2": "srt", "3": "txt + srt"}
+
+# Como os parágrafos são montados a partir dos trechos da transcrição:
+PAUSA_NOVO_PARAGRAFO = 2.0  # segundos de silêncio entre trechos que abrem um parágrafo novo
+TAMANHO_PARAGRAFO = 500  # a partir deste tamanho (em letras), o parágrafo fecha no próximo fim de frase
+TAMANHO_MAXIMO_PARAGRAFO = 700  # legenda automática não tem pontuação: fecha o parágrafo mesmo sem fim de frase
+TAMANHO_MAXIMO_NOME = 80  # tamanho máximo do título no nome do arquivo
 
 # Pasta padrão dos resultados: youtube-transcripts dentro da pasta do usuário (ex.: C:\Users\poliv\youtube-transcripts).
 # É criada automaticamente na primeira transcrição salva.
@@ -60,10 +71,19 @@ class Video:
     id: str
     titulo: str
     duracao: float | None = None  # em segundos, quando o YouTube informa
+    canal: str | None = None
+    publicado_em: str | None = None  # AAAAMMDD, como o YouTube informa
 
     @property
     def url(self) -> str:
         return f"https://www.youtube.com/watch?v={self.id}"
+
+
+@dataclass
+class Fonte:
+    """De onde veio a transcrição, para o cabeçalho. Ex.: 'legenda automática do YouTube', idioma 'pt'."""
+    descricao: str
+    idioma: str
 
 
 @dataclass
@@ -158,19 +178,32 @@ def estimar_whisper(videos: list[Video], modelo: str) -> float | None:
 
 
 def nome_de_arquivo(video: Video) -> str:
-    """Título do vídeo sem os caracteres que o Windows não aceita, seguido do ID entre colchetes."""
-    titulo = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", video.titulo)
-    titulo = re.sub(r"\s+", " ", titulo).strip().rstrip(". ")[:100].strip()
+    """
+    Título limpo, seguido do ID entre colchetes. Ex.: "Pão de alho amador vs profissional [baGucQL3VAE]".
+    Tira hashtags, emojis e os caracteres que o Windows não aceita, e corta em ~80 letras sem partir palavras.
+    O título completo continua no cabeçalho do txt e do md.
+    """
+    titulo = re.sub(r"#\w+", "", video.titulo)  # hashtags
+    titulo = "".join(
+        letra for letra in titulo
+        if unicodedata.category(letra)[0] not in ("S", "C") or letra in " -+&$%"  # emojis e símbolos
+    )
+    titulo = re.sub(r'[<>:"/\\|?*]', "", titulo)
+    titulo = re.sub(r"\s+", " ", titulo).strip()
+    if len(titulo) > TAMANHO_MAXIMO_NOME:
+        cortado = titulo[:TAMANHO_MAXIMO_NOME]
+        titulo = cortado.rsplit(" ", 1)[0] if " " in cortado else cortado
+    titulo = titulo.strip(" .-|,;")
     return f"{titulo} [{video.id}]" if titulo and titulo != video.id else f"[{video.id}]"
 
 
 def ids_ja_transcritos(pasta_saida: Path) -> set[str]:
-    """IDs dos vídeos que já têm um .txt ou .srt na pasta de resultados."""
+    """IDs dos vídeos que já têm um .txt, .srt ou .md na pasta de resultados."""
     if not pasta_saida.is_dir():
         return set()
     ids = set()
     for arquivo in pasta_saida.iterdir():
-        if arquivo.suffix.lower() in (".txt", ".srt"):
+        if arquivo.suffix.lower() in (".txt", ".srt", ".md"):
             encontrado = PADRAO_ID_NO_ARQUIVO.search(arquivo.stem)
             if encontrado:
                 ids.add(encontrado.group(1))
@@ -184,7 +217,7 @@ def ler_arquivo_de_links(caminho: Path) -> list[str]:
 
 
 # ---------------------------------------------------------------------------
-# Escrita dos resultados (.txt e .srt)
+# Escrita dos resultados (.txt, .srt e .md)
 # ---------------------------------------------------------------------------
 
 def tempo_srt(segundos: float) -> str:
@@ -195,8 +228,88 @@ def tempo_srt(segundos: float) -> str:
     return f"{horas:02d}:{minutos:02d}:{seg:02d},{ms:03d}"
 
 
-def texto_txt(trechos: list[Trecho]) -> str:
-    return "\n".join(trecho.texto for trecho in trechos) + "\n"
+def tempo_curto(segundos: float) -> str:
+    """Marcação de tempo para leitura: 07:05 ou, em vídeos de 1 hora ou mais, 1:02:05."""
+    segundos = int(segundos)
+    horas, resto = divmod(segundos, 3600)
+    minutos, seg = divmod(resto, 60)
+    return f"{horas}:{minutos:02d}:{seg:02d}" if horas else f"{minutos:02d}:{seg:02d}"
+
+
+def data_legivel(aaaammdd: str | None) -> str | None:
+    """'20250310' -> '2025-03-10'. None se não houver data."""
+    if not aaaammdd or len(aaaammdd) != 8 or not aaaammdd.isdigit():
+        return None
+    return f"{aaaammdd[:4]}-{aaaammdd[4:6]}-{aaaammdd[6:]}"
+
+
+def montar_paragrafos(trechos: list[Trecho]) -> list[tuple[float, str]]:
+    """
+    Junta os trechos em parágrafos. Devolve (início do parágrafo em segundos, texto).
+    Um parágrafo novo começa quando:
+      - há uma pausa longa na fala, ou
+      - o parágrafo já está grande e a frase terminou, ou
+      - o parágrafo ficou grande demais (legenda automática não tem pontuação).
+    """
+    paragrafos: list[tuple[float, str]] = []
+    inicio, partes, fim_anterior = None, [], None
+    for trecho in trechos:
+        texto_atual = " ".join(partes)
+        abrir_novo = partes and (
+            (fim_anterior is not None and trecho.inicio - fim_anterior >= PAUSA_NOVO_PARAGRAFO)
+            or (len(texto_atual) >= TAMANHO_PARAGRAFO and texto_atual.endswith((".", "!", "?", "…")))
+            or len(texto_atual) >= TAMANHO_MAXIMO_PARAGRAFO
+        )
+        if abrir_novo:
+            paragrafos.append((inicio, texto_atual))
+            inicio, partes = None, []
+        if inicio is None:
+            inicio = trecho.inicio
+        partes.append(trecho.texto)
+        fim_anterior = trecho.fim
+    if partes:
+        paragrafos.append((inicio, " ".join(partes)))
+    return paragrafos
+
+
+def informacoes_do_video(video: Video, fonte: Fonte) -> list[tuple[str, str, str]]:
+    """Campos do cabeçalho: (chave no md, rótulo no txt, valor). Campos sem valor ficam de fora."""
+    campos = [
+        ("titulo", "Título", video.titulo),
+        ("canal", "Canal", video.canal),
+        ("link", "Link", video.url),
+        ("publicado_em", "Publicado em", data_legivel(video.publicado_em)),
+        ("duracao", "Duração", tempo_curto(video.duracao) if video.duracao else None),
+        ("fonte", "Fonte", fonte.descricao),
+        ("idioma", "Idioma", fonte.idioma),
+        ("transcrito_em", "Transcrito em", date.today().isoformat()),
+    ]
+    return [(chave, rotulo, valor) for chave, rotulo, valor in campos if valor]
+
+
+def texto_txt(trechos: list[Trecho], video: Video, fonte: Fonte) -> str:
+    cabecalho = "\n".join(f"{rotulo}: {valor}" for _, rotulo, valor in informacoes_do_video(video, fonte))
+    corpo = "\n\n".join(f"[{tempo_curto(inicio)}] {texto}" for inicio, texto in montar_paragrafos(trechos))
+    return f"{cabecalho}\n\n{corpo}\n"
+
+
+def texto_md(trechos: list[Trecho], video: Video, fonte: Fonte) -> str:
+    """
+    Markdown com as "propriedades" no topo (o Obsidian e o Notion mostram como uma ficha)
+    e cada parágrafo começando com a marcação de tempo clicável, que abre o vídeo naquele ponto.
+    """
+    propriedades = []
+    for chave, _, valor in informacoes_do_video(video, fonte):
+        # json.dumps coloca aspas e escapa o que for preciso, e o resultado também vale como YAML.
+        valor_yaml = valor if chave in ("link", "publicado_em", "transcrito_em") else json.dumps(valor, ensure_ascii=False)
+        propriedades.append(f"{chave}: {valor_yaml}")
+    corpo = "\n\n".join(
+        f"[{tempo_curto(inicio)}](https://youtu.be/{video.id}?t={int(inicio)}) {texto}"
+        for inicio, texto in montar_paragrafos(trechos)
+    )
+    # No título do corpo, as hashtags saem: no Obsidian, elas viram etiquetas (tags). O título completo fica nas propriedades.
+    titulo = re.sub(r"\s*#\w+", "", video.titulo).strip() or video.titulo
+    return "---\n" + "\n".join(propriedades) + f"\n---\n\n# {titulo}\n\n{corpo}\n"
 
 
 def texto_srt(trechos: list[Trecho]) -> str:
@@ -206,12 +319,17 @@ def texto_srt(trechos: list[Trecho]) -> str:
     return "\n".join(blocos)
 
 
-def salvar(trechos: list[Trecho], video: Video, formatos: list[str], pasta_saida: Path) -> list[str]:
+def salvar(trechos: list[Trecho], video: Video, fonte: Fonte, formatos: list[str], pasta_saida: Path) -> list[str]:
     pasta_saida.mkdir(parents=True, exist_ok=True)
     base = nome_de_arquivo(video)
     salvos = []
     for formato in formatos:
-        conteudo = texto_txt(trechos) if formato == "txt" else texto_srt(trechos)
+        if formato == "txt":
+            conteudo = texto_txt(trechos, video, fonte)
+        elif formato == "md":
+            conteudo = texto_md(trechos, video, fonte)
+        else:
+            conteudo = texto_srt(trechos)
         (pasta_saida / f"{base}.{formato}").write_text(conteudo, encoding="utf-8")
         salvos.append(f"{base}.{formato}")
     return salvos
@@ -243,12 +361,19 @@ def expandir_link(link: str) -> list[Video]:
         raise
 
     if info.get("_type") == "playlist":
-        return [
-            Video(id=item["id"], titulo=item.get("title") or item["id"], duracao=item.get("duration"))
-            for item in (info.get("entries") or [])
-            if item and item.get("id")
-        ]
-    return [Video(id=info["id"], titulo=info.get("title") or info["id"], duracao=info.get("duration"))]
+        return [video_do_yt_dlp(item) for item in (info.get("entries") or []) if item and item.get("id")]
+    return [video_do_yt_dlp(info)]
+
+
+def video_do_yt_dlp(info: dict) -> Video:
+    """Monta o Video com o que o yt-dlp já trouxe. Em playlists, canal e data podem vir vazios."""
+    return Video(
+        id=info["id"],
+        titulo=info.get("title") or info["id"],
+        duracao=info.get("duration"),
+        canal=info.get("channel") or info.get("uploader"),
+        publicado_em=info.get("upload_date"),
+    )
 
 
 def coletar_videos(links: list[str], resultado: Resultado) -> list[Video]:
@@ -417,11 +542,12 @@ def transcrever_com_whisper(
                     for s in saida["segments"]
                     if s["text"].strip()
                 ]
-                salvos = salvar(trechos, video, formatos, pasta_saida)
+                idioma = saida.get("language", "?")
+                fonte = Fonte(descricao=f"Whisper (modelo {modelo_nome})", idioma=idioma)
+                salvos = salvar(trechos, video, fonte, formatos, pasta_saida)
                 # Guarda a velocidade medida (baixar + transcrever) para melhorar as próximas estimativas.
                 if video.duracao:
                     registrar_velocidade(modelo_nome, video.duracao, time.time() - inicio)
-                idioma = saida.get("language", "?")
                 print(f"  OK em {formatar_tempo(time.time() - inicio)} (idioma detectado: {idioma}) -> {', '.join(salvos)}")
                 resultado.por_whisper.append(video.titulo)
             except Exception as erro:  # um vídeo com problema não interrompe os outros
@@ -526,7 +652,9 @@ def salvar_legendas(
             trechos = trechos_da_legenda(legenda.fetch())
             if not trechos:
                 raise SemLegenda()
-            salvos = salvar(trechos, video, formatos, pasta_saida)
+            tipo = "legenda automática do YouTube" if legenda.is_generated else "legenda feita pelo canal"
+            fonte = Fonte(descricao=tipo, idioma=legenda.language_code)
+            salvos = salvar(trechos, video, fonte, formatos, pasta_saida)
             print(f"  OK: legenda {descrever_legenda(legenda, idioma)} -> {', '.join(salvos)}")
             resultado.por_legenda.append(video.titulo)
         except Exception as erro:
@@ -542,10 +670,12 @@ def salvar_legendas(
 
 def perguntar_formato(entrada=input) -> list[str]:
     while True:
-        resposta = entrada("\nFormato do resultado para todos os vídeos: [1] txt   [2] srt   [3] txt + srt: ").strip()
+        resposta = entrada(
+            "\nFormato do resultado para todos os vídeos: [1] txt   [2] srt   [3] md   [4] todos   (Enter = md): "
+        ).strip()
         if resposta in OPCOES:
             return OPCOES[resposta]
-        print("  Resposta inválida. Digite 1, 2 ou 3.")
+        print("  Resposta inválida. Digite 1, 2, 3 ou 4 (ou só Enter para md).")
 
 
 def confirmar(pergunta: str, entrada=input) -> bool:

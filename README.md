@@ -8,9 +8,11 @@ Tudo roda **no seu computador**: é gratuito e não depende de nenhum serviço p
 
 1. Você passa os links: um ou mais vídeos, playlists, ou um arquivo `.txt` com um link por linha.
 2. O script pergunta **uma vez só** o formato do resultado, que vale para todos os vídeos:
-   - `1` → texto puro (`.txt`)
-   - `2` → legenda com marcação de tempo (`.srt`)
-   - `3` → os dois
+   - `1` → texto (`.txt`)
+   - `2` → legenda com marcação de tempo (`.srt`), para usar em players de vídeo
+   - `3` → Markdown (`.md`), ideal para colar numa IA ou guardar no Obsidian/Notion
+   - `4` → os três
+   - **Enter** sem digitar nada → Markdown
 3. Ele **consulta a legenda que o YouTube já tem** para cada vídeo (leva segundos) e mostra um resumo dizendo se ela foi **feita pelo canal** (o criador do vídeo) ou é **automática do YouTube**. Quando há mais de uma, a ordem de preferência é:
    1. feita pelo canal, no idioma pedido (padrão: português);
    2. automática do YouTube, no idioma pedido;
@@ -36,7 +38,38 @@ Tudo roda **no seu computador**: é gratuito e não depende de nenhum serviço p
 
 Se você já sabe que quer o Whisper em tudo, a opção `--whisper` pula a consulta e a pergunta.
 
-Os resultados ficam na pasta `youtube-transcripts`, dentro da sua pasta de usuário (por exemplo, `C:\Users\SEU-USUARIO\youtube-transcripts`). Ela é criada automaticamente na primeira vez. Cada arquivo tem o nome do vídeo seguido do código dele, por exemplo `Minha palestra [dQw4w9WgXcQ].txt`.
+Os resultados ficam na pasta `youtube-transcripts`, dentro da sua pasta de usuário (por exemplo, `C:\Users\SEU-USUARIO\youtube-transcripts`). Ela é criada automaticamente na primeira vez. Cada arquivo tem o nome do vídeo seguido do código dele, por exemplo `Minha palestra [dQw4w9WgXcQ].md`. Hashtags e emojis saem do nome, e títulos longos são cortados em cerca de 80 letras. O título completo fica dentro do arquivo.
+
+### Como fica o arquivo
+
+O `.txt` e o `.md` foram pensados para alimentar uma IA ou para estudo. Os dois começam com o **contexto do vídeo** e trazem o texto em **parágrafos**, cada um com a marcação de tempo de onde ele começa. Os parágrafos são separados nas pausas da fala, ou quando o trecho fica longo.
+
+Exemplo de `.md`:
+
+```
+---
+titulo: "Como fazer discovery de produto"
+canal: "Canal de Produto"
+link: https://www.youtube.com/watch?v=XXXXXXXXXXX
+publicado_em: 2025-11-03
+duracao: "12:34"
+fonte: "legenda feita pelo canal"
+idioma: "pt"
+transcrito_em: 2026-12-08
+---
+
+# Como fazer discovery de produto
+
+[00:00](https://youtu.be/XXXXXXXXXXX?t=0) Hoje a gente vai falar sobre discovery...
+
+[01:32](https://youtu.be/XXXXXXXXXXX?t=92) O primeiro passo é entender o problema...
+```
+
+- A parte entre os `---` são as **propriedades**: o Obsidian e o Notion mostram como uma ficha organizada, e uma IA lê como contexto.
+- Cada marcação de tempo é um **link**: clicar em `[01:32]` abre o vídeo exatamente naquele ponto.
+- O `.txt` traz as mesmas informações em texto simples (`Título: ...`, `Link: ...`) e a marcação de tempo sem link (`[01:32]`).
+- Em playlists, canal e data de publicação podem não aparecer, porque buscá-los exigiria um pedido extra ao YouTube para cada vídeo.
+- A legenda automática do YouTube vem **sem pontuação**. Se você precisa de um texto mais fácil de ler, escolha o Whisper (opção `2` na pergunta sobre a legenda).
 
 ### Como funciona o tempo estimado do Whisper
 
@@ -50,7 +83,7 @@ No fim, o script mostra o tempo real ao lado do estimado. O histórico fica só 
 
 ### Vídeos já transcritos
 
-Se a pasta de resultados já tem um `.txt` ou `.srt` com o código do vídeo, ele é pulado. Assim, se uma playlist grande for interrompida, é só rodar de novo para continuar de onde parou. Para fazer de novo, use `--refazer`.
+Se a pasta de resultados já tem um `.txt`, `.srt` ou `.md` com o código do vídeo, ele é pulado. Assim, se uma playlist grande for interrompida, é só rodar de novo para continuar de onde parou. Para fazer de novo, use `--refazer`.
 
 ## O que você precisa ter instalado
 
