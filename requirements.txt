@@ -1,3 +1,4 @@
 openai-whisper
 youtube-transcript-api>=1.2
 yt-dlp[default]
+pytest  # testes automáticos (veja a seção Testes automáticos do README)
