@@ -107,7 +107,7 @@ py -3.12 -m venv .venv
 pip install -r requirements.txt
 ```
 
-O que cada linha faz: baixa o projeto, entra na pasta, cria um ambiente virtual (uma "caixinha" isolada para o Python do projeto), liga esse ambiente e instala as três bibliotecas que o projeto usa: Whisper, youtube-transcript-api (lê as legendas) e yt-dlp (lê playlists e baixa o áudio).
+O que cada linha faz: baixa o projeto, entra na pasta, cria um ambiente virtual (uma "caixinha" isolada para o Python do projeto), liga esse ambiente e instala as bibliotecas que o projeto usa: Whisper, youtube-transcript-api (lê as legendas), yt-dlp (lê playlists e baixa o áudio) e pytest (roda os testes automáticos).
 
 Para confirmar que deu certo, o começo da linha do terminal deve mostrar `(.venv)`.
 
@@ -174,13 +174,29 @@ Transcrições, áudios e listas de links (`links*.txt`) estão no `.gitignore`,
 
 Use para consumo pessoal (estudo, pesquisa, anotações). Republicar a transcrição de um vídeo pode ferir os direitos de quem o criou.
 
+## Testes automáticos
+
+O projeto tem testes automáticos na pasta `tests/`. Eles conferem, em menos de um segundo e sem acessar o YouTube, as partes mais fáceis de quebrar sem perceber: nomes de arquivo, parágrafos, marcação de tempo, os formatos txt/md/srt, a escolha da legenda, a pausa entre vídeos, a reação a bloqueio e a estimativa de tempo.
+
+Para rodar, com o `.venv` ligado e na pasta do projeto:
+
+```
+pytest
+```
+
+- Se tudo estiver certo, aparece uma linha verde terminando em `passed` (por exemplo, `36 passed`).
+- Se algo quebrou, aparece `failed` em vermelho, com o nome do teste que falhou e o que era esperado. O nome do teste diz o que deixou de funcionar, por exemplo `test_enter_sem_digitar_escolhe_md`.
+
+**Rode os testes antes de cada commit.** É como um checklist de QA automático: garante que a melhoria nova não estragou algo que já funcionava.
+
 ## Como publicar uma nova versão
 
 1. Crie uma branch para a mudança: `git switch -c feature/nome-da-melhoria`
-2. Faça a mudança e salve uma versão: `git add .` e `git commit -m "feat: descrição curta"`
-3. Envie para o GitHub e abra um pull request: `git push -u origin feature/nome-da-melhoria` e `gh pr create`
-4. Revise e aprove o pull request no GitHub para a mudança entrar na `main`.
-5. Atualize o `CHANGELOG.md` com a nova versão.
+2. Faça a mudança e rode os testes: `pytest` (tudo deve passar)
+3. Salve uma versão: `git add .` e `git commit -m "feat: descrição curta"`
+4. Envie para o GitHub e abra um pull request: `git push -u origin feature/nome-da-melhoria` e `gh pr create`
+5. Revise e aprove o pull request no GitHub para a mudança entrar na `main`.
+6. Atualize o `CHANGELOG.md` com a nova versão e crie a release: `gh release create vX.Y.Z`
 
 ## Licença
 
