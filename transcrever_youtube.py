@@ -23,6 +23,7 @@ Uso:
 
 import argparse
 import json
+import random
 import re
 import sys
 import tempfile
@@ -47,6 +48,13 @@ PAUSA_NOVO_PARAGRAFO = 2.0  # segundos de silêncio entre trechos que abrem um p
 TAMANHO_PARAGRAFO = 500  # a partir deste tamanho (em letras), o parágrafo fecha no próximo fim de frase
 TAMANHO_MAXIMO_PARAGRAFO = 700  # legenda automática não tem pontuação: fecha o parágrafo mesmo sem fim de frase
 TAMANHO_MAXIMO_NOME = 80  # tamanho máximo do título no nome do arquivo
+
+# Cuidados para o YouTube não bloquear a sua internet (números estimados: o YouTube não publica o limite).
+LIMITE_SEM_PAUSA = 5  # com até 5 vídeos, não há pausa entre um e outro
+PAUSA_ENTRE_VIDEOS = (1.0, 2.0)  # acima disso, pausa de 1 a 2 s, variando a cada vez (parece menos com um robô)
+ESPERAS_BLOQUEIO = (30, 60, 120)  # se o YouTube bloquear: espera e tenta de novo; depois disso, para o lote
+
+COMANDO_ATUALIZAR = 'pip install -U "yt-dlp[default]" youtube-transcript-api'
 
 # Pasta padrão dos resultados: youtube-transcripts dentro da pasta do usuário (ex.: C:\Users\poliv\youtube-transcripts).
 # É criada automaticamente na primeira transcrição salva.
@@ -99,6 +107,39 @@ class Resultado:
     por_legenda: list[str] = field(default_factory=list)
     por_whisper: list[str] = field(default_factory=list)
     falhas: list[tuple[str, str]] = field(default_factory=list)
+    sugerir_atualizacao: bool = False  # houve erro inesperado do YouTube: o script sugere atualizar as bibliotecas
+    interrompido_por_bloqueio: bool = False  # o YouTube continuou bloqueando e o lote parou
+
+
+class LoteInterrompido(Exception):
+    """O YouTube continuou bloqueando depois de todas as esperas: o lote para."""
+
+
+def pausar_entre_videos(posicao: int, total: int) -> None:
+    """Pausa curta entre um vídeo e o seguinte, só em listas com mais de LIMITE_SEM_PAUSA vídeos."""
+    if total > LIMITE_SEM_PAUSA and posicao < total:
+        time.sleep(random.uniform(*PAUSA_ENTRE_VIDEOS))
+
+
+def com_novas_tentativas(acao):
+    """
+    Executa a ação (um pedido ao YouTube). Se o YouTube bloquear, espera 30 s, 60 s e 120 s,
+    tentando de novo a cada vez. Se continuar bloqueado, lança LoteInterrompido.
+    """
+    from youtube_transcript_api import RequestBlocked
+
+    for tentativa, espera in enumerate((0, *ESPERAS_BLOQUEIO)):
+        if espera:
+            print(
+                f"  O YouTube bloqueou temporariamente. Esperando {espera} s para tentar de novo "
+                f"(tentativa {tentativa} de {len(ESPERAS_BLOQUEIO)}; Ctrl+C cancela)..."
+            )
+            time.sleep(espera)
+        try:
+            return acao()
+        except RequestBlocked:
+            continue
+    raise LoteInterrompido()
 
 
 # ---------------------------------------------------------------------------
@@ -385,6 +426,7 @@ def coletar_videos(links: list[str], resultado: Resultado) -> list[Video]:
         except Exception as erro:
             print(f"  ERRO: não consegui ler este link ({erro})")
             resultado.falhas.append((link, "link não reconhecido ou indisponível"))
+            resultado.sugerir_atualizacao = True
             continue
         if len(encontrados) > 1:
             print(f"  Playlist com {len(encontrados)} vídeo(s).")
@@ -529,9 +571,11 @@ def transcrever_com_whisper(
         inicio = time.time()
         # A pasta temporária (e o áudio dentro dela) é apagada automaticamente no fim de cada vídeo.
         with tempfile.TemporaryDirectory(prefix="transcritor-youtube-") as temporaria:
+            etapa = "download"
             try:
                 print("  Baixando o áudio...")
                 audio = baixar_audio(video, Path(temporaria))
+                etapa = "transcricao"
                 print("  Transcrevendo...")
                 # language=None: o Whisper detecta sozinho o idioma falado (fiel ao original).
                 # fp16=False: no processador (CPU) o Whisper usa FP32; isso só evita um aviso.
@@ -552,7 +596,11 @@ def transcrever_com_whisper(
                 resultado.por_whisper.append(video.titulo)
             except Exception as erro:  # um vídeo com problema não interrompe os outros
                 print(f"  ERRO: {erro}")
-                resultado.falhas.append((video.titulo, f"Whisper: {erro}"))
+                if etapa == "download":
+                    resultado.sugerir_atualizacao = True
+                    resultado.falhas.append((video.titulo, f"não consegui baixar o áudio: {erro}"))
+                else:
+                    resultado.falhas.append((video.titulo, f"Whisper: {erro}"))
 
     tempo_whisper = f"\nTempo no Whisper: {formatar_tempo(time.time() - inicio_rodada)}"
     if estimativa is not None:
@@ -576,11 +624,17 @@ def consultar_legendas(videos: list[Video], idioma: str, resultado: Resultado) -
     sem_legenda: list[Video] = []
     print("\nConsultando as legendas no YouTube...")
     linhas = []
-    for video in videos:
+    for posicao, video in enumerate(videos, start=1):
+        if len(videos) > LIMITE_SEM_PAUSA:
+            print(f"  ({posicao}/{len(videos)}) {video.titulo[:60]}")
         try:
-            legenda = consultar_legenda(api, video, idioma)
+            legenda = com_novas_tentativas(lambda: consultar_legenda(api, video, idioma))
             com_legenda.append((video, legenda))
             linhas.append((video.titulo, descrever_legenda(legenda, idioma)))
+        except LoteInterrompido:
+            marcar_interrompidos(videos[posicao - 1:], resultado)
+            linhas.append((video.titulo, "ERRO: bloqueio do YouTube; este e os seguintes ficaram para depois"))
+            break
         except SemLegenda:
             sem_legenda.append(video)
             linhas.append((video.titulo, "sem legenda -> Whisper"))
@@ -590,13 +644,29 @@ def consultar_legendas(videos: list[Video], idioma: str, resultado: Resultado) -
                 resultado.falhas.append((video.titulo, motivo))
                 linhas.append((video.titulo, f"ERRO: {motivo}"))
             else:
+                resultado.sugerir_atualizacao = True
                 sem_legenda.append(video)
                 linhas.append((video.titulo, "não consegui ler a legenda -> Whisper"))
+        pausar_entre_videos(posicao, len(videos))
 
     print("\nLegendas encontradas:")
     for numero, (titulo, situacao) in enumerate(linhas, start=1):
         print(f"  {numero}. {titulo[:60]} — {situacao}")
     return com_legenda, sem_legenda
+
+
+def marcar_interrompidos(videos: list[Video], resultado: Resultado) -> None:
+    """Registra os vídeos que ficaram para depois por causa do bloqueio."""
+    resultado.interrompido_por_bloqueio = True
+    print("  O YouTube continua bloqueando. Parei este lote para não piorar o bloqueio.")
+    for video in videos:
+        resultado.falhas.append((video.titulo, "não processado: bloqueio do YouTube"))
+
+
+def adiar(videos: list[Video], resultado: Resultado) -> None:
+    """Registra como 'para depois' os vídeos que não foram processados porque o lote parou por bloqueio."""
+    for video in videos:
+        resultado.falhas.append((video.titulo, "não processado: bloqueio do YouTube"))
 
 
 def decidir_legenda_ou_whisper(com_legenda: list, entrada=input) -> tuple[list, list[Video]]:
@@ -649,7 +719,7 @@ def salvar_legendas(
     for posicao, (video, legenda) in enumerate(manter, start=1):
         print(f"\n[{posicao}/{len(manter)}] {video.titulo}")
         try:
-            trechos = trechos_da_legenda(legenda.fetch())
+            trechos = trechos_da_legenda(com_novas_tentativas(legenda.fetch))
             if not trechos:
                 raise SemLegenda()
             tipo = "legenda automática do YouTube" if legenda.is_generated else "legenda feita pelo canal"
@@ -657,14 +727,20 @@ def salvar_legendas(
             salvos = salvar(trechos, video, fonte, formatos, pasta_saida)
             print(f"  OK: legenda {descrever_legenda(legenda, idioma)} -> {', '.join(salvos)}")
             resultado.por_legenda.append(video.titulo)
+        except LoteInterrompido:
+            marcar_interrompidos([v for v, _ in manter[posicao - 1:]], resultado)
+            break
         except Exception as erro:
             motivo = explicar_erro_legenda(erro)
             if motivo:
                 print(f"  ERRO: {motivo}")
                 resultado.falhas.append((video.titulo, motivo))
             else:
+                if not isinstance(erro, SemLegenda):
+                    resultado.sugerir_atualizacao = True
                 print("  A legenda veio vazia ou não pôde ser lida: vai para a fila do Whisper.")
                 falharam.append(video)
+        pausar_entre_videos(posicao, len(manter))
     return falharam
 
 
@@ -694,6 +770,17 @@ def mostrar_resumo_final(resultado: Resultado, pasta_saida: Path, inicio: float)
         print("Não foi possível transcrever:")
         for nome, motivo in resultado.falhas:
             print(f"  - {nome}: {motivo}")
+    if resultado.interrompido_por_bloqueio:
+        print(
+            "\nO YouTube bloqueou temporariamente os pedidos da sua internet. Rode o mesmo comando mais tarde"
+            " (de minutos a algumas horas): os vídeos já transcritos serão pulados."
+        )
+    if resultado.sugerir_atualizacao:
+        print(
+            "\nDica: se esses links abrem normalmente no navegador, o YouTube pode ter mudado algo e as bibliotecas"
+            " que leem o YouTube precisam de atualização. Com o .venv ligado, rode:"
+            f"\n  {COMANDO_ATUALIZAR}\ne tente de novo."
+        )
 
 
 def main() -> None:
@@ -750,10 +837,18 @@ def main() -> None:
         sem_legenda = list(videos)
     else:
         com_legenda, sem_legenda = consultar_legendas(videos, args.idioma, resultado)
+        if resultado.interrompido_por_bloqueio:
+            # O YouTube continua bloqueando: os próximos passos também fazem pedidos a ele. Tudo fica para depois.
+            adiar([video for video, _ in com_legenda] + sem_legenda, resultado)
+            mostrar_resumo_final(resultado, pasta_saida, inicio)
+            return
         manter, escolhidos_para_whisper = decidir_legenda_ou_whisper(com_legenda)
         falharam = salvar_legendas(manter, formatos, pasta_saida, args.idioma, resultado)
         # Ordem da fila: os que você escolheu, os sem legenda e os cuja legenda falhou.
         sem_legenda = escolhidos_para_whisper + sem_legenda + falharam
+        if resultado.interrompido_por_bloqueio:
+            adiar(sem_legenda, resultado)
+            sem_legenda = []
 
     # Passo 3: Whisper (com confirmação, porque é mais lento)
     if sem_legenda:

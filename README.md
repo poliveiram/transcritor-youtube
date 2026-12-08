@@ -155,8 +155,17 @@ Na primeira vez que o Whisper for usado, o modelo é baixado da internet (o `sma
 
 ## Quando algo dá errado
 
-- **"o YouTube bloqueou temporariamente os pedidos da sua internet"**: o YouTube limita quem pede muitas legendas em sequência. Espere um tempo (de minutos a algumas horas) e rode de novo. Os vídeos que já deram certo serão pulados.
-- **Erros ao ler playlists ou baixar áudio que antes funcionavam**: o YouTube muda com frequência, e o yt-dlp lança correções quase toda semana. Atualize com `pip install -U "yt-dlp[default]"` (com o `.venv` ligado). Dá para desfazer: é só instalar a versão anterior.
+- **"O YouTube bloqueou temporariamente..."**: o YouTube limita quem faz muitos pedidos em sequência. O script já se protege sozinho:
+  - com mais de 5 vídeos, ele faz uma pausa de 1 a 2 segundos entre um vídeo e o seguinte;
+  - se o YouTube bloquear, ele espera 30 s, 60 s e 120 s, tentando de novo a cada vez (Ctrl+C cancela a espera);
+  - se o bloqueio continuar, ele **para o lote** para não piorar a situação e lista os vídeos que ficaram para depois. Rode o mesmo comando mais tarde (de minutos a algumas horas): os vídeos já transcritos serão pulados.
+- **Erros ao ler links, legendas ou baixar áudio que antes funcionavam**: o YouTube muda com frequência, e as bibliotecas que leem o YouTube lançam correções quase toda semana. Quando isso acontece, o próprio script mostra no fim a dica com o comando de atualização:
+
+  ```
+  pip install -U "yt-dlp[default]" youtube-transcript-api
+  ```
+
+  Rode com o `.venv` ligado. Dá para desfazer: é só instalar a versão anterior.
 - **"vídeo com restrição de idade"** ou **"privado"**: esses vídeos exigem login, e o script não usa a sua conta do YouTube.
 
 ## Privacidade e uso responsável
