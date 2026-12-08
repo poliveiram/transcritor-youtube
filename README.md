@@ -1,0 +1,145 @@
+# Transcritor YouTube
+
+Extrai a transcrição (o texto falado) de vídeos do YouTube a partir dos links. Funciona com um vídeo, vários vídeos ou playlists inteiras.
+
+Tudo roda **no seu computador**: é gratuito e não depende de nenhum serviço pago.
+
+## O que ele faz
+
+1. Você passa os links: um ou mais vídeos, playlists, ou um arquivo `.txt` com um link por linha.
+2. O script pergunta **uma vez só** o formato do resultado, que vale para todos os vídeos:
+   - `1` → texto puro (`.txt`)
+   - `2` → legenda com marcação de tempo (`.srt`)
+   - `3` → os dois
+3. Ele **consulta a legenda que o YouTube já tem** para cada vídeo (leva segundos) e mostra um resumo dizendo se ela foi **feita pelo canal** (o criador do vídeo) ou é **automática do YouTube**. Quando há mais de uma, a ordem de preferência é:
+   1. feita pelo canal, no idioma pedido (padrão: português);
+   2. automática do YouTube, no idioma pedido;
+   3. legenda no **idioma original** do vídeo. Nesse caso, o resumo avisa, por exemplo: `automática do YouTube (en), não havia em pt`.
+4. Se algum vídeo tem legenda, o script pergunta o que fazer:
+   - `1` → usar a legenda do YouTube (rápido);
+   - `2` → transcrever com o Whisper, que entrega o texto com pontuação mas é mais lento;
+   - `3` → escolher vídeo a vídeo (só aparece quando há mais de um vídeo com legenda).
+
+   Exemplo do resumo:
+
+   ```
+   Legendas encontradas:
+     1. Aula de produto — feita pelo canal (pt)
+     2. Entrevista PM — automática do YouTube (en), não havia em pt
+     3. Vídeo novo — sem legenda -> Whisper
+
+   2 vídeo(s) têm legenda. O que fazer?
+     [1] usar as legendas do YouTube   [2] transcrever com o Whisper   [3] escolher vídeo a vídeo:
+   ```
+5. Os vídeos **sem legenda** e os que você mandou para o Whisper são transcritos pelo [Whisper](https://github.com/openai/whisper), o modelo de reconhecimento de fala da OpenAI. Antes, o script mostra a lista, a duração total e o **tempo estimado**, e pergunta se pode continuar. O Whisper baixa só o áudio, transcreve no seu computador (detectando o idioma sozinho) e apaga o áudio no fim.
+6. No final, aparece um resumo: quantos vídeos saíram pela legenda, quantos pelo Whisper e quais falharam, com o motivo.
+
+Se você já sabe que quer o Whisper em tudo, a opção `--whisper` pula a consulta e a pergunta.
+
+Os resultados ficam na pasta `youtube-transcripts`, dentro da sua pasta de usuário (por exemplo, `C:\Users\SEU-USUARIO\youtube-transcripts`). Ela é criada automaticamente na primeira vez. Cada arquivo tem o nome do vídeo seguido do código dele, por exemplo `Minha palestra [dQw4w9WgXcQ].txt`.
+
+### Como funciona o tempo estimado do Whisper
+
+A velocidade depende do computador e do modelo. Por isso, a cada vídeo transcrito pelo Whisper, o script mede quanto tempo levou para **baixar + transcrever** e guarda essa média num arquivo chamado `historico_velocidade.json`, na pasta do projeto. Na rodada seguinte, a estimativa usa essa média.
+
+Na primeira vez com um modelo, ainda sem medições:
+- se você tem o [transcritor-whisper](https://github.com/poliveiram/transcritor-whisper) em `C:\Users\SEU-USUARIO\transcritor-whisper`, o script usa a velocidade que ele já mediu. Ele só lê esse arquivo e nunca o altera;
+- se não tiver, usa um valor genérico e avisa que é aproximado.
+
+No fim, o script mostra o tempo real ao lado do estimado. O histórico fica só no seu computador (está no `.gitignore`). Para zerar o aprendizado, basta apagar o arquivo.
+
+### Vídeos já transcritos
+
+Se a pasta de resultados já tem um `.txt` ou `.srt` com o código do vídeo, ele é pulado. Assim, se uma playlist grande for interrompida, é só rodar de novo para continuar de onde parou. Para fazer de novo, use `--refazer`.
+
+## O que você precisa ter instalado
+
+Os comandos abaixo são para Windows, no Terminal (PowerShell). Se você já usa o [transcritor-whisper](https://github.com/poliveiram/transcritor-whisper), os três primeiros já estão instalados.
+
+- **Python 3.12**: `winget install Python.Python.3.12`
+- **ffmpeg** (lê os arquivos de áudio): `winget install Gyan.FFmpeg`
+- **Git** (para baixar este projeto): `winget install Git.Git`
+- **Deno** (novo): `winget install --id=DenoLand.Deno`. O yt-dlp, a ferramenta que lê playlists e baixa o áudio, precisa dele para funcionar bem com o YouTube.
+
+Depois de instalar, feche e abra o Terminal.
+
+## Como instalar o projeto (uma vez só)
+
+```
+cd $HOME
+git clone https://github.com/poliveiram/transcritor-youtube.git
+cd transcritor-youtube
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+```
+
+O que cada linha faz: baixa o projeto, entra na pasta, cria um ambiente virtual (uma "caixinha" isolada para o Python do projeto), liga esse ambiente e instala as três bibliotecas que o projeto usa: Whisper, youtube-transcript-api (lê as legendas) e yt-dlp (lê playlists e baixa o áudio).
+
+Para confirmar que deu certo, o começo da linha do terminal deve mostrar `(.venv)`.
+
+## Como usar
+
+Sempre que abrir um Terminal novo:
+
+```
+cd $HOME\transcritor-youtube
+.\.venv\Scripts\Activate.ps1
+```
+
+Depois, rode o script com os links **entre aspas**:
+
+```
+python transcrever_youtube.py "https://www.youtube.com/watch?v=XXXXXXXXXXX"
+```
+
+Vários vídeos e playlists de uma vez, separados por espaço:
+
+```
+python transcrever_youtube.py "LINK_DO_VIDEO_1" "LINK_DO_VIDEO_2" "https://www.youtube.com/playlist?list=XXXX"
+```
+
+Ou um arquivo com um link por linha (linhas começando com `#` são ignoradas):
+
+```
+python transcrever_youtube.py --arquivo "C:\Users\SEU-USUARIO\Downloads\links.txt"
+```
+
+> **Playlist ou vídeo?** Um link de playlist (`youtube.com/playlist?list=...`) traz todos os vídeos dela. Um link de vídeo aberto dentro de uma playlist (`watch?v=...&list=...`) traz **só aquele vídeo**.
+
+Opções extras:
+
+| Opção | Para que serve | Exemplo |
+|---|---|---|
+| `--idioma` | Idioma preferido da legenda (padrão: `pt`). | `--idioma en` |
+| `--saida` | Outra pasta para os resultados. | `--saida "C:\transcricoes"` |
+| `--modelo` | Modelo do Whisper para vídeos sem legenda (padrão: `small`). | `--modelo turbo` |
+| `--whisper` | Atalho: pula a consulta e a pergunta e usa o Whisper em todos os vídeos. | `--whisper` |
+| `--refazer` | Transcreve de novo também os vídeos que já têm transcrição (sobrescreve os arquivos). | `--refazer` |
+| `--arquivo` | Arquivo `.txt` com um link por linha. | `--arquivo links.txt` |
+
+Na primeira vez que o Whisper for usado, o modelo é baixado da internet (o `small` tem cerca de 480 MB). Se você já usou o `small` no transcritor-whisper, ele já está no seu computador.
+
+## Quando algo dá errado
+
+- **"o YouTube bloqueou temporariamente os pedidos da sua internet"**: o YouTube limita quem pede muitas legendas em sequência. Espere um tempo (de minutos a algumas horas) e rode de novo. Os vídeos que já deram certo serão pulados.
+- **Erros ao ler playlists ou baixar áudio que antes funcionavam**: o YouTube muda com frequência, e o yt-dlp lança correções quase toda semana. Atualize com `pip install -U "yt-dlp[default]"` (com o `.venv` ligado). Dá para desfazer: é só instalar a versão anterior.
+- **"vídeo com restrição de idade"** ou **"privado"**: esses vídeos exigem login, e o script não usa a sua conta do YouTube.
+
+## Privacidade e uso responsável
+
+Transcrições, áudios e listas de links (`links*.txt`) estão no `.gitignore`, a lista de arquivos que o Git nunca envia para o GitHub. Só o código vai para o repositório.
+
+Use para consumo pessoal (estudo, pesquisa, anotações). Republicar a transcrição de um vídeo pode ferir os direitos de quem o criou.
+
+## Como publicar uma nova versão
+
+1. Crie uma branch para a mudança: `git switch -c feature/nome-da-melhoria`
+2. Faça a mudança e salve uma versão: `git add .` e `git commit -m "feat: descrição curta"`
+3. Envie para o GitHub e abra um pull request: `git push -u origin feature/nome-da-melhoria` e `gh pr create`
+4. Revise e aprove o pull request no GitHub para a mudança entrar na `main`.
+5. Atualize o `CHANGELOG.md` com a nova versão.
+
+## Licença
+
+Este projeto usa o Whisper (licença MIT), a youtube-transcript-api (licença MIT) e o yt-dlp (licença Unlicense).

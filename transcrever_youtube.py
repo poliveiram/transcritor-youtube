@@ -1,0 +1,647 @@
+"""
+Extrai a transcrição de vídeos do YouTube a partir dos links, rodando no seu computador.
+
+Como funciona:
+  1. Você passa um ou mais links (vídeos ou playlists), ou um arquivo .txt com um link por linha.
+  2. O script pergunta uma vez só o formato do resultado: [1] txt  [2] srt  [3] txt + srt.
+  3. Ele consulta qual legenda cada vídeo tem e mostra um resumo: feita pelo canal ou automática do YouTube.
+       Preferência: feita pelo canal no idioma pedido > automática no idioma pedido > legenda no idioma original.
+  4. Se houver legenda, ele pergunta: usar a legenda do YouTube, transcrever com o Whisper ou escolher vídeo a vídeo.
+  5. Os vídeos sem legenda (e os que você mandou para o Whisper) são transcritos pelo Whisper: o script baixa
+     o áudio, transcreve no seu computador e apaga o áudio no fim. Antes, ele pede confirmação, porque é mais lento.
+  Vídeos que já têm transcrição na pasta de resultados são pulados (use --refazer para fazer de novo).
+  Com --whisper, as legendas do YouTube são ignoradas e todos os vídeos vão para o Whisper.
+
+Uso:
+  python transcrever_youtube.py "https://www.youtube.com/watch?v=XXXXXXXXXXX"
+  python transcrever_youtube.py "LINK1" "LINK2" "LINK_DE_PLAYLIST"
+  python transcrever_youtube.py --arquivo links.txt
+  python transcrever_youtube.py "LINK" --idioma en --saida "C:\\transcricoes"
+  python transcrever_youtube.py "LINK" --whisper
+"""
+
+import argparse
+import json
+import re
+import sys
+import tempfile
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+# Opções que aparecem na pergunta, e os formatos que cada uma gera.
+OPCOES = {
+    "1": ["txt"],
+    "2": ["srt"],
+    "3": ["txt", "srt"],
+}
+DESCRICAO_OPCOES = {"1": "txt", "2": "srt", "3": "txt + srt"}
+
+# Pasta padrão dos resultados: youtube-transcripts dentro da pasta do usuário (ex.: C:\Users\poliv\youtube-transcripts).
+# É criada automaticamente na primeira transcrição salva.
+PASTA_SAIDA_PADRAO = Path.home() / "youtube-transcripts"
+
+# Onde o script guarda quanto tempo o Whisper leva neste computador (baixar + transcrever), por modelo.
+# Fica só no seu computador (está no .gitignore).
+ARQUIVO_HISTORICO = Path(__file__).resolve().parent / "historico_velocidade.json"
+# Na primeira vez com um modelo, aproveita a velocidade que o transcritor-whisper já mediu (só leitura).
+HISTORICO_TRANSCRITOR_WHISPER = Path.home() / "transcritor-whisper" / "historico_velocidade.json"
+# Valores genéricos (segundos de processamento por segundo de vídeo), usados só sem nenhuma medição.
+VELOCIDADE_INICIAL = {"tiny": 0.2, "base": 0.3, "small": 0.5, "medium": 1.0, "turbo": 1.0, "large": 2.0}
+
+# Reconhece o ID do vídeo (11 caracteres) nos formatos de link mais comuns do YouTube.
+PADRAO_ID = re.compile(r"(?:v=|youtu\.be/|shorts/|embed/|live/)([A-Za-z0-9_-]{11})")
+# Os arquivos de resultado terminam com [ID], ex.: "Minha palestra [dQw4w9WgXcQ].txt"
+PADRAO_ID_NO_ARQUIVO = re.compile(r"\[([A-Za-z0-9_-]{11})\]$")
+
+
+@dataclass
+class Video:
+    id: str
+    titulo: str
+    duracao: float | None = None  # em segundos, quando o YouTube informa
+
+    @property
+    def url(self) -> str:
+        return f"https://www.youtube.com/watch?v={self.id}"
+
+
+@dataclass
+class Trecho:
+    """Um pedaço da transcrição: começo e fim (em segundos) e o texto falado."""
+    inicio: float
+    fim: float
+    texto: str
+
+
+@dataclass
+class Resultado:
+    por_legenda: list[str] = field(default_factory=list)
+    por_whisper: list[str] = field(default_factory=list)
+    falhas: list[tuple[str, str]] = field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# Utilidades
+# ---------------------------------------------------------------------------
+
+def formatar_tempo(segundos: float) -> str:
+    """Ex.: 45 s, 3 min 20 s, 1 h 05 min."""
+    segundos = round(segundos)
+    if segundos < 60:
+        return f"{segundos} s"
+    if segundos < 3600:
+        minutos, resto = divmod(segundos, 60)
+        return f"{minutos} min {resto} s" if resto else f"{minutos} min"
+    minutos = round(segundos / 60)
+    return f"{minutos // 60} h {minutos % 60:02d} min"
+
+
+def carregar_historico(arquivo: Path | None = None) -> dict:
+    try:
+        return json.loads((arquivo or ARQUIVO_HISTORICO).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def salvar_historico(historico: dict) -> None:
+    try:
+        ARQUIVO_HISTORICO.write_text(json.dumps(historico, indent=2), encoding="utf-8")
+    except OSError:
+        pass  # sem histórico, a próxima estimativa só fica menos precisa
+
+
+def fator_velocidade(modelo: str) -> tuple[float, str]:
+    """
+    Segundos de processamento por segundo de vídeo, e de onde veio o valor:
+      'medido' (rodadas anteriores deste projeto), 'transcritor-whisper' ou 'generico'.
+    """
+    for arquivo, origem in ((ARQUIVO_HISTORICO, "medido"), (HISTORICO_TRANSCRITOR_WHISPER, "transcritor-whisper")):
+        medido = carregar_historico(arquivo).get(modelo, {})
+        try:
+            if medido.get("segundos_audio", 0) > 0:
+                return medido["segundos_processamento"] / medido["segundos_audio"], origem
+        except (AttributeError, KeyError, TypeError):
+            continue  # arquivo num formato inesperado: tenta o próximo
+    return VELOCIDADE_INICIAL.get(modelo.split(".")[0], 1.0), "generico"
+
+
+def registrar_velocidade(modelo: str, segundos_video: float, segundos_processamento: float) -> None:
+    """Soma a medição desta transcrição ao histórico, para melhorar as próximas estimativas."""
+    historico = carregar_historico()
+    medido = historico.setdefault(modelo, {"segundos_audio": 0.0, "segundos_processamento": 0.0})
+    medido["segundos_audio"] += segundos_video
+    medido["segundos_processamento"] += segundos_processamento
+    salvar_historico(historico)
+
+
+def estimar_whisper(videos: list[Video], modelo: str) -> float | None:
+    """Mostra a duração total e o tempo estimado. Devolve a estimativa em segundos (None se não der)."""
+    conhecidas = [video.duracao for video in videos if video.duracao]
+    if not conhecidas:
+        print("Não foi possível saber a duração dos vídeos, então não há tempo estimado desta vez.")
+        return None
+    fator, origem = fator_velocidade(modelo)
+    estimativa = sum(conhecidas) * fator
+    print(f"Duração total: {formatar_tempo(sum(conhecidas))}")
+    print(f"Tempo estimado (baixar + transcrever): cerca de {formatar_tempo(estimativa)}")
+    if origem == "medido":
+        print("  (com base nas rodadas anteriores deste modelo neste computador)")
+    elif origem == "transcritor-whisper":
+        print("  (primeira vez: usei a velocidade medida no transcritor-whisper; a partir desta rodada, o script aprende)")
+    else:
+        print("  (estimativa inicial genérica: a partir desta rodada, o script aprende a velocidade do seu computador)")
+    sem_duracao = len(videos) - len(conhecidas)
+    if sem_duracao:
+        print(f"  (não inclui {sem_duracao} vídeo(s) cuja duração não foi possível saber)")
+    return estimativa
+
+
+def nome_de_arquivo(video: Video) -> str:
+    """Título do vídeo sem os caracteres que o Windows não aceita, seguido do ID entre colchetes."""
+    titulo = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", video.titulo)
+    titulo = re.sub(r"\s+", " ", titulo).strip().rstrip(". ")[:100].strip()
+    return f"{titulo} [{video.id}]" if titulo and titulo != video.id else f"[{video.id}]"
+
+
+def ids_ja_transcritos(pasta_saida: Path) -> set[str]:
+    """IDs dos vídeos que já têm um .txt ou .srt na pasta de resultados."""
+    if not pasta_saida.is_dir():
+        return set()
+    ids = set()
+    for arquivo in pasta_saida.iterdir():
+        if arquivo.suffix.lower() in (".txt", ".srt"):
+            encontrado = PADRAO_ID_NO_ARQUIVO.search(arquivo.stem)
+            if encontrado:
+                ids.add(encontrado.group(1))
+    return ids
+
+
+def ler_arquivo_de_links(caminho: Path) -> list[str]:
+    """Um link por linha. Linhas vazias e linhas começando com # são ignoradas."""
+    linhas = caminho.read_text(encoding="utf-8-sig").splitlines()
+    return [linha.strip() for linha in linhas if linha.strip() and not linha.strip().startswith("#")]
+
+
+# ---------------------------------------------------------------------------
+# Escrita dos resultados (.txt e .srt)
+# ---------------------------------------------------------------------------
+
+def tempo_srt(segundos: float) -> str:
+    milissegundos = max(0, round(segundos * 1000))
+    horas, resto = divmod(milissegundos, 3_600_000)
+    minutos, resto = divmod(resto, 60_000)
+    seg, ms = divmod(resto, 1000)
+    return f"{horas:02d}:{minutos:02d}:{seg:02d},{ms:03d}"
+
+
+def texto_txt(trechos: list[Trecho]) -> str:
+    return "\n".join(trecho.texto for trecho in trechos) + "\n"
+
+
+def texto_srt(trechos: list[Trecho]) -> str:
+    blocos = []
+    for numero, trecho in enumerate(trechos, start=1):
+        blocos.append(f"{numero}\n{tempo_srt(trecho.inicio)} --> {tempo_srt(trecho.fim)}\n{trecho.texto}\n")
+    return "\n".join(blocos)
+
+
+def salvar(trechos: list[Trecho], video: Video, formatos: list[str], pasta_saida: Path) -> list[str]:
+    pasta_saida.mkdir(parents=True, exist_ok=True)
+    base = nome_de_arquivo(video)
+    salvos = []
+    for formato in formatos:
+        conteudo = texto_txt(trechos) if formato == "txt" else texto_srt(trechos)
+        (pasta_saida / f"{base}.{formato}").write_text(conteudo, encoding="utf-8")
+        salvos.append(f"{base}.{formato}")
+    return salvos
+
+
+# ---------------------------------------------------------------------------
+# Passo 1: transformar os links em uma lista de vídeos (playlists viram vários vídeos)
+# ---------------------------------------------------------------------------
+
+def expandir_link(link: str) -> list[Video]:
+    """Lê o link com o yt-dlp. Uma playlist devolve todos os vídeos dela; um vídeo devolve só ele."""
+    import yt_dlp
+
+    opcoes = {
+        "quiet": True,
+        "no_warnings": True,
+        "skip_download": True,
+        "extract_flat": "in_playlist",  # na playlist, só lista os vídeos (não abre um por um)
+        "noplaylist": True,  # link de vídeo aberto dentro de uma playlist = só aquele vídeo
+    }
+    try:
+        with yt_dlp.YoutubeDL(opcoes) as ydl:
+            info = ydl.extract_info(link, download=False)
+    except Exception:
+        # Se o yt-dlp falhar num link de vídeo, ainda dá para tentar a legenda só com o ID.
+        encontrado = PADRAO_ID.search(link)
+        if encontrado:
+            return [Video(id=encontrado.group(1), titulo=encontrado.group(1))]
+        raise
+
+    if info.get("_type") == "playlist":
+        return [
+            Video(id=item["id"], titulo=item.get("title") or item["id"], duracao=item.get("duration"))
+            for item in (info.get("entries") or [])
+            if item and item.get("id")
+        ]
+    return [Video(id=info["id"], titulo=info.get("title") or info["id"], duracao=info.get("duration"))]
+
+
+def coletar_videos(links: list[str], resultado: Resultado) -> list[Video]:
+    videos: dict[str, Video] = {}  # por ID, para não repetir vídeos que aparecem em mais de um link
+    for posicao, link in enumerate(links, start=1):
+        print(f"Lendo link {posicao}/{len(links)}: {link}")
+        try:
+            encontrados = expandir_link(link)
+        except Exception as erro:
+            print(f"  ERRO: não consegui ler este link ({erro})")
+            resultado.falhas.append((link, "link não reconhecido ou indisponível"))
+            continue
+        if len(encontrados) > 1:
+            print(f"  Playlist com {len(encontrados)} vídeo(s).")
+        for video in encontrados:
+            videos.setdefault(video.id, video)
+    return list(videos.values())
+
+
+# ---------------------------------------------------------------------------
+# Passo 2: buscar a legenda que o YouTube já tem
+# ---------------------------------------------------------------------------
+
+class SemLegenda(Exception):
+    """O vídeo não tem legenda nenhuma: vai para o Whisper."""
+
+
+def mesmo_idioma(codigo: str, idioma: str) -> bool:
+    """'pt-BR' conta como 'pt'."""
+    return codigo.lower().split("-")[0] == idioma.lower().split("-")[0]
+
+
+def escolher_legenda(legendas: list, idioma: str):
+    """
+    Ordem de preferência:
+      1. legenda feita à mão no idioma pedido
+      2. legenda automática no idioma pedido
+      3. legenda no idioma original do vídeo (a automática do YouTube é sempre no idioma falado)
+      4. qualquer legenda feita à mão
+    """
+    manuais = [legenda for legenda in legendas if not legenda.is_generated]
+    automaticas = [legenda for legenda in legendas if legenda.is_generated]
+    for grupo in (manuais, automaticas):
+        for legenda in grupo:
+            if mesmo_idioma(legenda.language_code, idioma):
+                return legenda
+    if automaticas:
+        return automaticas[0]
+    if manuais:
+        return manuais[0]
+    return None
+
+
+def trechos_da_legenda(legenda_baixada) -> list[Trecho]:
+    """Converte a legenda do YouTube em trechos. Evita sobreposição de tempo entre um trecho e o seguinte."""
+    itens = [item for item in legenda_baixada if item.text.strip()]
+    trechos = []
+    for posicao, item in enumerate(itens):
+        fim = item.start + item.duration
+        if posicao + 1 < len(itens) and itens[posicao + 1].start > item.start:
+            fim = min(fim, itens[posicao + 1].start)
+        texto = re.sub(r"\s+", " ", item.text).strip()
+        trechos.append(Trecho(inicio=item.start, fim=fim, texto=texto))
+    return trechos
+
+
+def consultar_legenda(api, video: Video, idioma: str):
+    """Só consulta (sem baixar) qual legenda o vídeo tem. Devolve a legenda escolhida. Lança SemLegenda se não houver."""
+    from youtube_transcript_api import TranscriptsDisabled
+
+    try:
+        legendas = list(api.list(video.id))
+    except TranscriptsDisabled:
+        raise SemLegenda()
+
+    legenda = escolher_legenda(legendas, idioma)
+    if legenda is None:
+        raise SemLegenda()
+    return legenda
+
+
+def descrever_legenda(legenda, idioma: str) -> str:
+    """Ex.: 'feita pelo canal (pt)' ou 'automática do YouTube (en), não havia em pt'."""
+    tipo = "automática do YouTube" if legenda.is_generated else "feita pelo canal"
+    descricao = f"{tipo} ({legenda.language_code})"
+    if not mesmo_idioma(legenda.language_code, idioma):
+        descricao += f", não havia em {idioma}"
+    return descricao
+
+
+def explicar_erro_legenda(erro: Exception) -> str | None:
+    """Mensagem amigável para erros em que não adianta tentar o Whisper. None = tentar o Whisper."""
+    from youtube_transcript_api import (
+        AgeRestricted,
+        InvalidVideoId,
+        RequestBlocked,
+        VideoUnavailable,
+        VideoUnplayable,
+    )
+
+    if isinstance(erro, RequestBlocked):
+        return "o YouTube bloqueou temporariamente os pedidos da sua internet; espere um pouco e rode de novo"
+    if isinstance(erro, AgeRestricted):
+        return "vídeo com restrição de idade (exige login)"
+    if isinstance(erro, (VideoUnavailable, InvalidVideoId)):
+        return "vídeo indisponível ou removido"
+    if isinstance(erro, VideoUnplayable):
+        return "vídeo não pode ser reproduzido (privado, bloqueado na região ou ao vivo)"
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Passo 3: Whisper para os vídeos sem legenda
+# ---------------------------------------------------------------------------
+
+def baixar_audio(video: Video, pasta: Path) -> Path:
+    """Baixa só o áudio do vídeo para uma pasta temporária e devolve o caminho do arquivo."""
+    import yt_dlp
+
+    opcoes = {
+        "quiet": True,
+        "no_warnings": True,
+        "noprogress": True,
+        "noplaylist": True,
+        "format": "bestaudio/best",
+        "outtmpl": str(pasta / "%(id)s.%(ext)s"),
+    }
+    with yt_dlp.YoutubeDL(opcoes) as ydl:
+        ydl.download([video.url])
+    arquivos = [arquivo for arquivo in pasta.glob(f"{video.id}.*") if not arquivo.name.endswith(".part")]
+    if not arquivos:
+        raise RuntimeError("o áudio não foi baixado")
+    return arquivos[0]
+
+
+def transcrever_com_whisper(
+    videos: list[Video],
+    formatos: list[str],
+    pasta_saida: Path,
+    modelo_nome: str,
+    resultado: Resultado,
+    estimativa: float | None = None,
+) -> None:
+    # Importado só aqui: o Whisper demora alguns segundos para carregar e nem sempre é usado.
+    import whisper
+
+    print(f"\nCarregando o modelo '{modelo_nome}' do Whisper...")
+    modelo = whisper.load_model(modelo_nome)
+    inicio_rodada = time.time()
+
+    for posicao, video in enumerate(videos, start=1):
+        print(f"\n[Whisper {posicao}/{len(videos)}] {video.titulo}")
+        inicio = time.time()
+        # A pasta temporária (e o áudio dentro dela) é apagada automaticamente no fim de cada vídeo.
+        with tempfile.TemporaryDirectory(prefix="transcritor-youtube-") as temporaria:
+            try:
+                print("  Baixando o áudio...")
+                audio = baixar_audio(video, Path(temporaria))
+                print("  Transcrevendo...")
+                # language=None: o Whisper detecta sozinho o idioma falado (fiel ao original).
+                # fp16=False: no processador (CPU) o Whisper usa FP32; isso só evita um aviso.
+                # verbose=False: mostra a barra de progresso do próprio Whisper.
+                saida = modelo.transcribe(str(audio), language=None, fp16=False, verbose=False)
+                trechos = [
+                    Trecho(inicio=s["start"], fim=s["end"], texto=s["text"].strip())
+                    for s in saida["segments"]
+                    if s["text"].strip()
+                ]
+                salvos = salvar(trechos, video, formatos, pasta_saida)
+                # Guarda a velocidade medida (baixar + transcrever) para melhorar as próximas estimativas.
+                if video.duracao:
+                    registrar_velocidade(modelo_nome, video.duracao, time.time() - inicio)
+                idioma = saida.get("language", "?")
+                print(f"  OK em {formatar_tempo(time.time() - inicio)} (idioma detectado: {idioma}) -> {', '.join(salvos)}")
+                resultado.por_whisper.append(video.titulo)
+            except Exception as erro:  # um vídeo com problema não interrompe os outros
+                print(f"  ERRO: {erro}")
+                resultado.falhas.append((video.titulo, f"Whisper: {erro}"))
+
+    tempo_whisper = f"\nTempo no Whisper: {formatar_tempo(time.time() - inicio_rodada)}"
+    if estimativa is not None:
+        tempo_whisper += f" (estimado: {formatar_tempo(estimativa)})"
+    print(tempo_whisper)
+
+
+# ---------------------------------------------------------------------------
+# Programa principal
+# ---------------------------------------------------------------------------
+
+def consultar_legendas(videos: list[Video], idioma: str, resultado: Resultado) -> tuple[list, list[Video]]:
+    """
+    Consulta, sem baixar, qual legenda cada vídeo tem e mostra o resumo.
+    Devolve (vídeos com legenda, como pares (vídeo, legenda)) e (vídeos sem legenda).
+    """
+    from youtube_transcript_api import YouTubeTranscriptApi
+
+    api = YouTubeTranscriptApi()
+    com_legenda: list = []
+    sem_legenda: list[Video] = []
+    print("\nConsultando as legendas no YouTube...")
+    linhas = []
+    for video in videos:
+        try:
+            legenda = consultar_legenda(api, video, idioma)
+            com_legenda.append((video, legenda))
+            linhas.append((video.titulo, descrever_legenda(legenda, idioma)))
+        except SemLegenda:
+            sem_legenda.append(video)
+            linhas.append((video.titulo, "sem legenda -> Whisper"))
+        except Exception as erro:
+            motivo = explicar_erro_legenda(erro)
+            if motivo:
+                resultado.falhas.append((video.titulo, motivo))
+                linhas.append((video.titulo, f"ERRO: {motivo}"))
+            else:
+                sem_legenda.append(video)
+                linhas.append((video.titulo, "não consegui ler a legenda -> Whisper"))
+
+    print("\nLegendas encontradas:")
+    for numero, (titulo, situacao) in enumerate(linhas, start=1):
+        print(f"  {numero}. {titulo[:60]} — {situacao}")
+    return com_legenda, sem_legenda
+
+
+def decidir_legenda_ou_whisper(com_legenda: list, entrada=input) -> tuple[list, list[Video]]:
+    """Pergunta se usa a legenda do YouTube ou o Whisper. Devolve (manter legenda) e (mandar para o Whisper)."""
+    if not com_legenda:
+        return [], []
+
+    if len(com_legenda) == 1:
+        print("\nEste vídeo tem legenda. O que fazer?")
+        opcoes = {"1": "legenda", "2": "whisper"}
+        texto = "  [1] usar a legenda do YouTube   [2] transcrever com o Whisper (texto com pontuação, mais lento): "
+    else:
+        print(f"\n{len(com_legenda)} vídeo(s) têm legenda. O que fazer?")
+        opcoes = {"1": "legenda", "2": "whisper", "3": "um a um"}
+        texto = "  [1] usar as legendas do YouTube   [2] transcrever com o Whisper   [3] escolher vídeo a vídeo: "
+
+    while True:
+        resposta = entrada(texto).strip()
+        if resposta in opcoes:
+            break
+        print(f"  Resposta inválida. Digite {' ou '.join(opcoes)}.")
+
+    if opcoes[resposta] == "legenda":
+        return list(com_legenda), []
+    if opcoes[resposta] == "whisper":
+        return [], [video for video, _ in com_legenda]
+
+    manter, para_whisper = [], []
+    for posicao, (video, legenda) in enumerate(com_legenda, start=1):
+        print(f"\n({posicao}/{len(com_legenda)}) {video.titulo}")
+        while True:
+            resposta = entrada("  [1] usar a legenda   [2] Whisper: ").strip()
+            if resposta in ("1", "2"):
+                break
+            print("  Resposta inválida. Digite 1 ou 2.")
+        if resposta == "1":
+            manter.append((video, legenda))
+        else:
+            para_whisper.append(video)
+    return manter, para_whisper
+
+
+def salvar_legendas(
+    manter: list, formatos: list[str], pasta_saida: Path, idioma: str, resultado: Resultado
+) -> list[Video]:
+    """Baixa e salva as legendas escolhidas. Devolve os vídeos cuja legenda falhou (vão para o Whisper)."""
+    falharam: list[Video] = []
+    if manter:
+        print("\nSalvando as legendas do YouTube...")
+    for posicao, (video, legenda) in enumerate(manter, start=1):
+        print(f"\n[{posicao}/{len(manter)}] {video.titulo}")
+        try:
+            trechos = trechos_da_legenda(legenda.fetch())
+            if not trechos:
+                raise SemLegenda()
+            salvos = salvar(trechos, video, formatos, pasta_saida)
+            print(f"  OK: legenda {descrever_legenda(legenda, idioma)} -> {', '.join(salvos)}")
+            resultado.por_legenda.append(video.titulo)
+        except Exception as erro:
+            motivo = explicar_erro_legenda(erro)
+            if motivo:
+                print(f"  ERRO: {motivo}")
+                resultado.falhas.append((video.titulo, motivo))
+            else:
+                print("  A legenda veio vazia ou não pôde ser lida: vai para a fila do Whisper.")
+                falharam.append(video)
+    return falharam
+
+
+def perguntar_formato(entrada=input) -> list[str]:
+    while True:
+        resposta = entrada("\nFormato do resultado para todos os vídeos: [1] txt   [2] srt   [3] txt + srt: ").strip()
+        if resposta in OPCOES:
+            return OPCOES[resposta]
+        print("  Resposta inválida. Digite 1, 2 ou 3.")
+
+
+def confirmar(pergunta: str, entrada=input) -> bool:
+    return entrada(f"{pergunta} (s/n): ").strip().lower() in ("s", "sim")
+
+
+def mostrar_resumo_final(resultado: Resultado, pasta_saida: Path, inicio: float) -> None:
+    total_ok = len(resultado.por_legenda) + len(resultado.por_whisper)
+    print("\n" + "=" * 60)
+    print(f"Pronto! {total_ok} transcrição(ões) salva(s) em {formatar_tempo(time.time() - inicio)}.")
+    print(f"  - pela legenda do YouTube: {len(resultado.por_legenda)}")
+    print(f"  - pelo Whisper: {len(resultado.por_whisper)}")
+    if total_ok:
+        print(f"Resultados em: {pasta_saida}")
+    if resultado.falhas:
+        print("Não foi possível transcrever:")
+        for nome, motivo in resultado.falhas:
+            print(f"  - {nome}: {motivo}")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Extrai a transcrição de vídeos do YouTube a partir dos links.")
+    parser.add_argument("links", nargs="*", help="Links de vídeos ou playlists do YouTube (use aspas)")
+    parser.add_argument("--arquivo", help="Arquivo .txt com um link por linha")
+    parser.add_argument("--idioma", default="pt", help="Idioma preferido da legenda (padrão: pt, português)")
+    parser.add_argument("--saida", help=f"Pasta dos resultados (padrão: {PASTA_SAIDA_PADRAO})")
+    parser.add_argument("--modelo", default="small", help="Modelo do Whisper para vídeos sem legenda (padrão: small)")
+    parser.add_argument(
+        "--whisper",
+        action="store_true",
+        help="Ignora as legendas do YouTube e transcreve todos os vídeos com o Whisper (texto com pontuação, mais lento)",
+    )
+    parser.add_argument(
+        "--refazer",
+        action="store_true",
+        help="Transcreve de novo também os vídeos que já têm transcrição (sobrescreve os arquivos)",
+    )
+    args = parser.parse_args()
+
+    links = list(args.links)
+    if args.arquivo:
+        caminho = Path(args.arquivo).expanduser()
+        if not caminho.is_file():
+            sys.exit(f'Arquivo não encontrado: "{caminho}". Confira o caminho e use aspas se tiver espaços.')
+        links += ler_arquivo_de_links(caminho)
+    if not links:
+        parser.print_usage()
+        sys.exit("Passe pelo menos um link do YouTube (entre aspas) ou um arquivo com --arquivo.")
+
+    pasta_saida = Path(args.saida).expanduser() if args.saida else PASTA_SAIDA_PADRAO
+    resultado = Resultado()
+    inicio = time.time()
+
+    # Passo 1: links -> vídeos
+    videos = coletar_videos(links, resultado)
+    if not args.refazer:
+        feitos = ids_ja_transcritos(pasta_saida)
+        pulados = [video for video in videos if video.id in feitos]
+        if pulados:
+            videos = [video for video in videos if video.id not in feitos]
+            print(f"{len(pulados)} vídeo(s) já transcrito(s), será(ão) pulado(s). Para fazer de novo, use --refazer.")
+    if not videos:
+        mostrar_resumo_final(resultado, pasta_saida, inicio)
+        sys.exit("Nenhum vídeo novo para transcrever.")
+
+    print(f"\n{len(videos)} vídeo(s) para transcrever. Resultados vão para: {pasta_saida}")
+    formatos = perguntar_formato()
+
+    # Passo 2: consultar as legendas, perguntar o que fazer e salvar as escolhidas (pulado com --whisper)
+    if args.whisper:
+        print("\nOpção --whisper: as legendas do YouTube serão ignoradas e todos os vídeos vão para o Whisper.")
+        sem_legenda = list(videos)
+    else:
+        com_legenda, sem_legenda = consultar_legendas(videos, args.idioma, resultado)
+        manter, escolhidos_para_whisper = decidir_legenda_ou_whisper(com_legenda)
+        falharam = salvar_legendas(manter, formatos, pasta_saida, args.idioma, resultado)
+        # Ordem da fila: os que você escolheu, os sem legenda e os cuja legenda falhou.
+        sem_legenda = escolhidos_para_whisper + sem_legenda + falharam
+
+    # Passo 3: Whisper (com confirmação, porque é mais lento)
+    if sem_legenda:
+        print(f"\n{len(sem_legenda)} vídeo(s) para o Whisper:")
+        for video in sem_legenda:
+            duracao = f" ({formatar_tempo(video.duracao)})" if video.duracao else ""
+            print(f"  - {video.titulo}{duracao}")
+        estimativa = estimar_whisper(sem_legenda, args.modelo)
+        print("O Whisper baixa o áudio e transcreve no seu computador.")
+        if confirmar("Transcrever esses vídeos com o Whisper?"):
+            transcrever_com_whisper(sem_legenda, formatos, pasta_saida, args.modelo, resultado, estimativa)
+        else:
+            motivo = "Whisper não usado nesta rodada"
+            for video in sem_legenda:
+                resultado.falhas.append((video.titulo, motivo))
+
+    mostrar_resumo_final(resultado, pasta_saida, inicio)
+
+
+if __name__ == "__main__":
+    main()

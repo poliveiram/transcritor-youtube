@@ -1,0 +1,26 @@
+# Ambiente virtual do Python (cada computador cria o seu)
+.venv/
+__pycache__/
+
+# Transcrições e áudios são pessoais: nunca vão para o GitHub
+transcricoes/
+youtube-transcripts/
+*.srt
+*.ogg
+*.opus
+*.mp3
+*.m4a
+*.wav
+*.webm
+*.mp4
+*.part
+
+# Listas de links que você montar ficam só no seu computador
+links*.txt
+
+# Velocidade medida neste computador (cada computador tem a sua)
+historico_velocidade.json
+
+# Segredos (por precaução)
+.env
+cookies.txt
