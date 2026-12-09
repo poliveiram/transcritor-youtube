@@ -92,7 +92,22 @@ Qual IA local deve escrever o resumo?
 
 Atalhos: `--resumo` responde "sim" sem perguntar; `--sem-resumo` desliga sem perguntar; `--modelo-resumo NOME` usa um modelo do Ollama sem passar pelo menu (qualquer um que você tenha baixado).
 
-Os resultados ficam na pasta `youtube-transcripts`, dentro da sua pasta de usuário (por exemplo, `C:\Users\SEU-USUARIO\youtube-transcripts`). Ela é criada automaticamente na primeira vez. Cada arquivo tem o nome do vídeo seguido do código dele, por exemplo `Minha palestra [dQw4w9WgXcQ].md`. Hashtags e emojis saem do nome, e títulos longos são cortados em cerca de 80 letras. O título completo fica dentro do arquivo.
+### Onde ficam os resultados
+
+Os resultados ficam na pasta `youtube-transcripts`, **dentro da pasta do projeto** (por exemplo, `C:\Users\SEU-USUARIO\transcritor-youtube\youtube-transcripts`). Ela é criada automaticamente na primeira vez. Assim, tudo o que é da aplicação fica num lugar só. Para guardar em outro lugar (por exemplo, no seu cofre do Obsidian), use `--saida`.
+
+**Essa pasta nunca vai para o GitHub**, por duas barreiras independentes: ela está no `.gitignore` do projeto, e o script põe dentro dela um `.gitignore` próprio, que ignora tudo. Para conferir, rode `git status`: nenhuma transcrição deve aparecer na lista.
+
+**Vindo da versão 0.3.0 ou anterior?** Os resultados ficavam em `C:\Users\SEU-USUARIO\youtube-transcripts`, e o script avisa enquanto houver arquivos lá. Para trazê-los (assim o script reconhece os vídeos já feitos), rode no PowerShell, dentro da pasta do projeto. O comando só move os arquivos, e dá para desfazer movendo de volta:
+
+```
+New-Item -ItemType Directory -Force youtube-transcripts
+Move-Item "$HOME\youtube-transcripts\*" youtube-transcripts
+```
+
+Depois disso, a pasta antiga fica vazia e pode ser apagada pelo Explorador de Arquivos, se você quiser.
+
+Cada arquivo tem o nome do vídeo seguido do código dele, por exemplo `Minha palestra [dQw4w9WgXcQ].md`. Hashtags e emojis saem do nome, e títulos longos são cortados em cerca de 80 letras. O título completo fica dentro do arquivo.
 
 ### Como fica o arquivo
 

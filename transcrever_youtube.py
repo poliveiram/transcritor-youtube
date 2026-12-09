@@ -122,9 +122,12 @@ CONTEXTO_RESUMO = 8192  # quanto texto a IA consegue considerar de uma vez (em "
 TEMPO_LIMITE_RESUMO = 900  # segundos: na CPU, um modelo grande pode levar minutos
 TAMANHO_MAXIMO_RESUMO = 750  # letras; cerca de 7 linhas de leitura
 
-# Pasta padrão dos resultados: youtube-transcripts dentro da pasta do usuário (ex.: C:\Users\poliv\youtube-transcripts).
-# É criada automaticamente na primeira transcrição salva.
-PASTA_SAIDA_PADRAO = Path.home() / "youtube-transcripts"
+# Pasta padrão dos resultados: youtube-transcripts dentro da pasta do projeto
+# (ex.: C:\Users\poliv\transcritor-youtube\youtube-transcripts). É criada automaticamente na primeira transcrição salva.
+# Nunca vai para o GitHub: está no .gitignore do projeto e ganha um .gitignore próprio (segunda barreira).
+PASTA_SAIDA_PADRAO = Path(__file__).resolve().parent / "youtube-transcripts"
+# Onde os resultados ficavam até a versão 0.3.0 (só para avisar quem ainda tem arquivos lá).
+PASTA_SAIDA_ANTIGA = Path.home() / "youtube-transcripts"
 
 # Onde o script guarda quanto tempo o Whisper leva neste computador (baixar + transcrever), por modelo.
 # Fica só no seu computador (está no .gitignore).
@@ -387,6 +390,36 @@ def nome_de_arquivo(video: Video) -> str:
     return f"{titulo} [{video.id}]" if titulo and titulo != video.id else f"[{video.id}]"
 
 
+def preparar_pasta_saida(pasta_saida: Path) -> None:
+    """
+    Cria a pasta dos resultados. Se for a pasta padrão (dentro do projeto), põe nela um .gitignore que ignora tudo:
+    assim as transcrições não vão para o GitHub mesmo que o .gitignore do projeto seja alterado por engano.
+    """
+    pasta_saida.mkdir(parents=True, exist_ok=True)
+    if pasta_saida.resolve() == PASTA_SAIDA_PADRAO.resolve():
+        protecao = pasta_saida / ".gitignore"
+        if not protecao.exists():
+            protecao.write_text(
+                "# Transcrições são pessoais e de terceiros: nada desta pasta vai para o GitHub.\n*\n",
+                encoding="utf-8",
+            )
+
+
+def avisar_pasta_antiga() -> None:
+    """Até a 0.3.0, os resultados ficavam em C:\\Users\\<você>\\youtube-transcripts. Mostra como trazê-los."""
+    try:
+        if PASTA_SAIDA_ANTIGA.resolve() == PASTA_SAIDA_PADRAO.resolve() or not PASTA_SAIDA_ANTIGA.is_dir():
+            return
+        if not any(PASTA_SAIDA_ANTIGA.iterdir()):
+            return
+    except OSError:
+        return
+    print(
+        f"Aviso: há resultados antigos em {PASTA_SAIDA_ANTIGA}. Agora eles ficam em {PASTA_SAIDA_PADRAO}."
+        " Para trazê-los (e o script reconhecer os vídeos já feitos), veja \"Onde ficam os resultados\" no README."
+    )
+
+
 def ids_ja_transcritos(pasta_saida: Path) -> set[str]:
     """IDs dos vídeos que já têm um .txt, .srt ou .md na pasta de resultados."""
     if not pasta_saida.is_dir():
@@ -564,7 +597,7 @@ def salvar(
     pasta_saida: Path,
     resumo: Resumo | None = None,
 ) -> list[str]:
-    pasta_saida.mkdir(parents=True, exist_ok=True)
+    preparar_pasta_saida(pasta_saida)
     base = nome_de_arquivo(video)
     salvos = []
     for formato in formatos:
@@ -1675,6 +1708,8 @@ def main() -> None:
         sys.exit("Passe pelo menos um link do YouTube (entre aspas) ou um arquivo com --arquivo.")
 
     pasta_saida = Path(args.saida).expanduser() if args.saida else PASTA_SAIDA_PADRAO
+    if not args.saida:
+        avisar_pasta_antiga()
     resultado = Resultado()
     inicio = time.time()
 

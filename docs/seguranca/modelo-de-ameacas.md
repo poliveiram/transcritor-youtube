@@ -11,7 +11,7 @@ Revisão de segurança feita em 09/12/2026, na versão 0.2.1, que resultou na ve
 | Ativo | Onde fica | Por que importa |
 |---|---|---|
 | O computador de quem usa | Onde o script e as bibliotecas rodam | Uma biblioteca comprometida teria acesso aos arquivos e ao resto da máquina |
-| Transcrições e listas de links | Na pasta `youtube-transcripts` e onde a pessoa guardar as listas | Mostram os interesses e os estudos de quem usa |
+| Transcrições e listas de links | Na pasta `youtube-transcripts`, dentro da pasta do projeto (desde a 0.4.0), e onde a pessoa guardar as listas | Mostram os interesses e os estudos de quem usa |
 | O código do repositório | GitHub, repositório público | Quem instala confia que o código não foi adulterado |
 | A conta do GitHub | GitHub | Controla o repositório, as releases e as configurações |
 
@@ -48,7 +48,7 @@ Revisão de segurança feita em 09/12/2026, na versão 0.2.1, que resultou na ve
 | O token da CI é usado para alterar o repositório | `permissions: contents: read` e `persist-credentials: false` | Controlado (0.2.2) |
 | Um pull request de fora roda código com acesso a segredos | O workflow usa `pull_request` (e não `pull_request_target`) e não há segredos no repositório | Controlado (0.2.2) |
 | Uma chave, senha ou cookie é publicado por engano | Nenhum segredo no histórico (7 commits revisados em 09/12/2026); `.env` e `cookies.txt` no `.gitignore`; o script não usa cookies nem conta do YouTube; secret scanning e push protection do GitHub ativos (conferidos em 09/12/2026) | Controlado |
-| Transcrições, áudios ou listas de links vão parar no GitHub | Pasta de saída fora do projeto; `.srt`, áudios, `links*.txt` e o histórico de velocidade no `.gitignore` | Controlado |
+| Transcrições, áudios ou listas de links vão parar no GitHub | Desde a 0.4.0, a pasta de resultados fica dentro do projeto, por escolha de quem usa (tudo num lugar só). Duas barreiras independentes: `youtube-transcripts/` no `.gitignore` do projeto e um `.gitignore` próprio dentro da pasta, criado pelo script, que ignora tudo; além disso, `.srt`, áudios, `links*.txt` e o histórico de velocidade no `.gitignore` | Controlado (0.4.0); risco residual: um `git add -f` forçado, que ignora as duas barreiras |
 | O e-mail pessoal aparece nos commits | Todos os commits usam o e-mail anônimo do GitHub (revisado em 09/12/2026) | Controlado |
 | Uma biblioteca instalada ganha uma vulnerabilidade conhecida e ninguém percebe | Alertas do Dependabot e atualizações de segurança automáticas, que abrem um pull request testado pela CI (ativados em 09/12/2026) | Controlado |
 | Uma biblioteca listada no `requirements.txt` é identificada como maliciosa (não só vulnerável) | Alertas de malware do Dependabot, que cobrem pacotes Python (ativados em 09/12/2026). Não cobrem as dependências indiretas, que não estão listadas | Mitigado |
