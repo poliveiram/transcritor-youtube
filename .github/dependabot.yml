@@ -1,0 +1,25 @@
+# Dependabot: o GitHub confere se há versões novas das bibliotecas do projeto (requirements.txt)
+# e das ações da CI (.github/workflows), e abre um pull request para cada uma.
+# Os testes da CI rodam nesses pull requests antes de você decidir se faz o merge.
+# Alertas de segurança chegam a qualquer momento, sem esperar o agendamento.
+
+version: 2
+updates:
+  # Bibliotecas: toda semana, porque o yt-dlp e o leitor de legendas mudam junto com o YouTube.
+  - package-ecosystem: "pip"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    # "increase": o pull request sobe a versão mínima (>=) ou a fixa (==) para a versão nova,
+    # e a CI testa essa versão antes do merge.
+    versioning-strategy: "increase"
+    commit-message:
+      prefix: "chore"
+
+  # Ações da CI: uma vez por mês basta.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    commit-message:
+      prefix: "ci"

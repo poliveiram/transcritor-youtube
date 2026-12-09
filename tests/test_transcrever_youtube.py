@@ -10,6 +10,7 @@ Como rodar (com o .venv ligado, na pasta do projeto):
 """
 
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -142,7 +143,7 @@ TRECHOS = [
 
 def test_txt_tem_cabecalho_e_paragrafos_com_tempo():
     txt = t.texto_txt(TRECHOS, VIDEO, FONTE)
-    assert txt.startswith('Título: Pão de alho: "amador" vs profissional #shorts #chef\n')
+    assert 'Título: Pão de alho: "amador" vs profissional #shorts #chef\n' in txt
     assert "Link: https://www.youtube.com/watch?v=baGucQL3VAE" in txt
     assert "Publicado em: 2025-11-03" in txt
     assert "Fonte: legenda automática do YouTube" in txt
@@ -188,6 +189,81 @@ def test_salvar_cria_um_arquivo_por_formato(tmp_path):
     salvos = t.salvar(TRECHOS, VIDEO, FONTE, ["txt", "srt", "md"], tmp_path)
     assert sorted(Path(nome).suffix for nome in salvos) == [".md", ".srt", ".txt"]
     assert all((tmp_path / nome).exists() for nome in salvos)
+
+
+# ---------------------------------------------------------------------------
+# Segurança: conteúdo escrito por terceiros e links aceitos
+# ---------------------------------------------------------------------------
+
+def test_txt_e_md_comecam_com_o_aviso_de_conteudo_de_terceiros():
+    assert t.texto_txt(TRECHOS, VIDEO, FONTE).startswith(f"Aviso: {t.AVISO_TERCEIROS}\n")
+    md = t.texto_md(TRECHOS, VIDEO, FONTE)
+    assert md.split("---\n")[2].lstrip().startswith(f"> **Aviso:** {t.AVISO_TERCEIROS}")
+
+
+def test_srt_nao_tem_aviso():
+    assert "Aviso" not in t.texto_srt(TRECHOS)
+
+
+def test_md_neutraliza_imagem_link_e_html_vindos_de_terceiros():
+    video = t.Video("XXXXXXXXXXX", "Aula ![x](https://rastreador.exemplo/a.png)")
+    trechos = [t.Trecho(0, 2, "veja [aqui](https://site.exemplo) <img src=https://rastreador.exemplo/b.png>")]
+    md = t.texto_md(trechos, video, FONTE)
+    corpo = md.split("---\n")[2]
+    assert "![x](" not in corpo
+    assert "[aqui](" not in corpo
+    assert re.search(r"(?<!\\)<img", corpo) is None  # todo "<" vindo de terceiros fica com "\\" na frente
+    assert "\\<img" in corpo
+    # A marcação de tempo, criada pelo próprio script, continua sendo um link.
+    assert "[00:00](https://youtu.be/XXXXXXXXXXX?t=0)" in corpo
+
+
+def test_md_mantem_o_titulo_original_nas_propriedades():
+    video = t.Video("XXXXXXXXXXX", "Aula ![x](https://rastreador.exemplo/a.png)")
+    md = t.texto_md(TRECHOS, video, FONTE)
+    linha = next(linha for linha in md.splitlines() if linha.startswith("titulo: "))
+    assert json.loads(linha.removeprefix("titulo: ")) == video.titulo
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        "https://www.youtube.com/watch?v=XXXXXXXXXXX",
+        "https://youtu.be/XXXXXXXXXXX",
+        "youtube.com/shorts/XXXXXXXXXXX",
+        "https://m.youtube.com/watch?v=XXXXXXXXXXX",
+        "https://music.youtube.com/watch?v=XXXXXXXXXXX",
+        "https://www.youtube.com/playlist?list=PL123",
+    ],
+)
+def test_aceita_links_do_youtube(link):
+    assert t.link_do_youtube(link) is not None
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        "https://outro-site.exemplo/video.mp4",
+        "https://youtube.com@outro-site.exemplo/x",  # o endereço de verdade é outro-site.exemplo
+        "https://outro-site.exemplo/?youtube.com",
+        "https://naoeyoutube.com/watch?v=XXXXXXXXXXX",
+        "file:///C:/Users/arquivo.mp4",
+        "javascript:alert(1)",
+        "ftp://youtube.com/x",
+    ],
+)
+def test_recusa_links_de_fora_do_youtube(link):
+    assert t.link_do_youtube(link) is None
+
+
+def test_link_de_fora_do_youtube_vira_falha_sem_ser_aberto(monkeypatch):
+    abertos = []
+    monkeypatch.setattr(t, "expandir_link", lambda link: abertos.append(link) or [])
+    resultado = t.Resultado()
+    t.coletar_videos(["https://outro-site.exemplo/video.mp4"], resultado)
+    assert abertos == []
+    assert resultado.falhas == [("https://outro-site.exemplo/video.mp4", "não é um link do YouTube")]
+    assert resultado.sugerir_atualizacao is False
 
 
 # ---------------------------------------------------------------------------

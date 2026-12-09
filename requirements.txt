@@ -1,4 +1,10 @@
-openai-whisper
-youtube-transcript-api>=1.2
-yt-dlp[default]
-pytest  # testes automáticos (veja a seção Testes automáticos do README)
+# Versões das bibliotecas (decisão de segurança de 09/12/2026, veja docs/seguranca/modelo-de-ameacas.md):
+# - Whisper e pytest ficam FIXOS (==): são as versões testadas, e uma versão nova (ou comprometida)
+#   não entra sozinha na próxima instalação.
+# - As duas bibliotecas que leem o YouTube têm só um MÍNIMO (>=): o YouTube muda com frequência e elas
+#   precisam ser atualizadas rápido (o próprio script mostra o comando quando algo quebra).
+#   O Dependabot propõe toda semana a versão nova, e a CI testa antes do merge.
+openai-whisper==20250625
+youtube-transcript-api>=1.2.6
+yt-dlp[default]>=2026.12.6
+pytest==9.2.0  # testes automáticos (veja a seção Testes automáticos do README)
