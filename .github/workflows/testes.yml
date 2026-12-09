@@ -1,0 +1,50 @@
+# CI (integração contínua): o GitHub roda os testes automáticos sozinho
+# a cada pull request e a cada mudança que entra na main.
+# O resultado aparece no pull request (aba Checks) e na aba Actions do repositório.
+
+name: Testes
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# O token desta CI só pode ler o repositório: mesmo que algo dê errado aqui,
+# ele não consegue alterar o código, as releases ou as configurações.
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    name: pytest (${{ matrix.os }})
+    strategy:
+      # Se um sistema falhar, o outro continua: assim dá para ver se o problema é só no Windows ou só no Linux.
+      fail-fast: false
+      matrix:
+        # Windows é o sistema do notebook; Linux é o padrão das máquinas de CI.
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      # As ações de terceiros estão fixadas pela "impressão digital" do commit (SHA), e não pela
+      # etiqueta de versão, que pode ser trocada por quem controla a ação. O comentário diz a versão.
+      # O Dependabot propõe as atualizações (veja .github/dependabot.yml).
+      - name: Baixar o código do repositório
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Não deixa o token salvo na máquina da CI depois de baixar o código.
+          persist-credentials: false
+
+      - name: Instalar o Python 3.12 (a mesma versão do notebook)
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      # Só o pytest e o leitor de legendas (nas mesmas versões do requirements.txt): os testes não
+      # rodam o Whisper nem o yt-dlp de verdade. Instalar o Whisper (mais de 1 GB) deixaria cada
+      # rodada vários minutos mais lenta.
+      - name: Instalar o pytest e o leitor de legendas
+        run: python -m pip install "pytest==9.2.0" "youtube-transcript-api>=1.2.6"
+
+      - name: Rodar os testes
+        run: python -m pytest -v

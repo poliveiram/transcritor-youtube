@@ -1,0 +1,33 @@
+# Política de segurança
+
+🇬🇧 English below.
+
+## Como relatar uma falha
+
+Se você encontrou uma falha de segurança neste projeto, **não abra uma issue pública**: ela ficaria visível para qualquer pessoa antes da correção.
+
+Use o canal privado do GitHub:
+
+1. Na página do repositório, abra a aba **Security**.
+2. Clique em **Report a vulnerability**.
+3. Descreva o problema, como reproduzir e o impacto que você imagina.
+
+Só o mantenedor vê o relato. Este é um projeto pessoal, mantido por uma pessoa: a resposta vem assim que possível, sem garantia de prazo de correção.
+
+## Versões cobertas
+
+Só a versão mais recente (a release marcada como *Latest*) recebe correções de segurança.
+
+## O que este projeto faz e não faz
+
+- O script roda **só no seu computador**. As transcrições ficam numa pasta local e não são enviadas para nenhum serviço.
+- Ele se conecta **só ao YouTube**: para ler a lista de vídeos e as legendas e, quando o Whisper é usado, para baixar o áudio (apagado no fim). Links de outros sites são recusados. Na primeira vez com cada modelo do Whisper, o modelo é baixado da internet, e o próprio Whisper confere a "impressão digital" (SHA256) do arquivo.
+- O script não usa a sua conta do YouTube nem cookies do navegador.
+- Título e legendas são escritos por terceiros (os donos dos canais). Por isso, cada transcrição começa com um aviso para tratá-la como dado, não como instrução, e imagens, links e HTML vindos desse texto são neutralizados no Markdown.
+- As ameaças consideradas e os controles estão em [docs/seguranca/modelo-de-ameacas.md](docs/seguranca/modelo-de-ameacas.md).
+
+---
+
+## Reporting a vulnerability (English)
+
+Please **don't open a public issue**. Use GitHub's private channel instead: open the **Security** tab of this repository and click **Report a vulnerability**. Only the maintainer can see the report. This is a personal project maintained by one person: you'll get a reply as soon as possible, with no guaranteed fix timeline. Only the latest release receives security fixes.

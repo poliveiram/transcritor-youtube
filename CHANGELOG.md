@@ -3,6 +3,17 @@
 Todas as mudanças relevantes deste projeto ficam registradas aqui, no formato de release notes.
 As versões seguem o [Semantic Versioning](https://semver.org/lang/pt-BR/): MAJOR.MINOR.PATCH.
 
+## [0.2.2] - 2026-12-09
+
+### Segurança
+- Só links do YouTube são aceitos. Links de outros sites, inclusive os disfarçados (como `youtube.com@outro-site.com`), são recusados com uma mensagem clara.
+- Cada `.txt` e `.md` começa com um aviso de que título e legendas foram escritos por terceiros e devem ser tratados como dado, não como instrução, ao colar numa IA.
+- No `.md`, imagens, links e HTML vindos do título ou das legendas deixam de funcionar (aparecem como texto). Assim, abrir o arquivo não avisa nenhum site de fora. As marcações de tempo continuam clicáveis.
+- Versões do Whisper e do pytest fixadas; yt-dlp e youtube-transcript-api com versão mínima, para continuarem acompanhando o YouTube.
+- Testes automáticos rodando no GitHub (CI) a cada pull request, em Windows e Linux, com permissão só de leitura.
+- Dependabot: propõe atualizações das bibliotecas toda semana e das ações da CI todo mês.
+- Novo `SECURITY.md` (como relatar uma falha em privado) e modelo de ameaças em `docs/seguranca/`.
+
 ## [0.2.1] - 2026-12-08
 
 ### Melhorias
