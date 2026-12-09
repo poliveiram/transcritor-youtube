@@ -3,6 +3,21 @@
 Todas as mudanças relevantes deste projeto ficam registradas aqui, no formato de release notes.
 As versões seguem o [Semantic Versioning](https://semver.org/lang/pt-BR/): MAJOR.MINOR.PATCH.
 
+## [0.3.0] - 2026-12-09
+
+### Novidades
+- **Resumo estratégico feito por IA**, opcional. Com o formato md ou txt, o script pergunta se você quer o resumo (Enter = sim) e qual modelo deve escrevê-lo: **Qwen3 8B ou 4B (Alibaba), Aya Expanse 8B (Cohere) ou DeepSeek R1 8B (DeepSeek)**. O padrão (Enter) é o Qwen3 4B, o mais rápido no processador de um notebook. O resumo entra logo depois do cabeçalho, com até 2 parágrafos no idioma do vídeo: do que trata e a tese central; para quem serve e para quê.
+- A IA roda **no seu computador**, pelo Ollama: a transcrição não sai do notebook para fazer o resumo.
+- **Barra de progresso em duas fases**: um cronômetro enquanto a IA lê a transcrição e uma barra enquanto ela escreve.
+- **Vídeos longos lidos por inteiro**: a transcrição é dividida em partes, a IA resume cada parte e depois escreve a sinopse a partir desses resumos. O plano da rodada mostra o tempo do modo completo e do rápido (só trechos do começo, do meio e do fim) e pergunta qual usar (Enter = completo).
+- **Plano da rodada**: antes do trabalho pesado, o script mostra o tempo estimado de cada parte (legendas, Whisper e resumos) e o total, e pede um "sim" uma vez só. Dá para cancelar sem transcrever nada ou fazer só as legendas, deixando o Whisper para depois. Antes, o "sim" era pedido só para o Whisper, no meio da rodada.
+- **Tempo estimado dos resumos**, que aprende com o uso, separado por modelo, como já acontecia com o Whisper. Na primeira vez, usa valores medidos num notebook comum (vídeo de 49 min: Qwen3 4B 3 min 50 s; Aya 8B 6 min 25 s; DeepSeek R1 8B 10 min 36 s). No fim, aparece o tempo real ao lado do estimado.
+- O menu marca os modelos ainda não baixados e mostra o comando para baixá-los. Se o Ollama estiver fechado, o script avisa antes de começar.
+- Novas opções: `--resumo`, `--sem-resumo` e `--modelo-resumo`.
+- Se um resumo falhar, a transcrição é salva mesmo assim, e o resumo final lista quais vídeos ficaram sem resumo.
+- Quando o YouTube bloqueia a leitura completa do vídeo, o arquivo continua com o **título do vídeo** no nome, buscado na prévia pública do YouTube. Antes, ficava só o código do vídeo (ex.: `[mte2_ZtOyWg].md`).
+- Mesmo sem saber a duração do vídeo, o plano mostra o tempo estimado do resumo: o script mede o tamanho real da legenda antes de perguntar.
+
 ## [0.2.2] - 2026-12-09
 
 ### Segurança
