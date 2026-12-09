@@ -210,6 +210,8 @@ Para confirmar que deu certo, o começo da linha do terminal deve mostrar `(.ven
 
 ## Como usar
 
+> **Consulta rápida:** o [guia de bolso](docs/guia-de-bolso.md) reúne numa página os comandos do dia a dia, as perguntas do script e o que fazer quando algo dá errado.
+
 Sempre que abrir um Terminal novo:
 
 ```
